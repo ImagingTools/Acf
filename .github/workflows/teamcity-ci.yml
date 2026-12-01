@@ -164,29 +164,9 @@ jobs:
           echo "TeamCity branchName: $TEAMCITY_BRANCH"
           echo "Commit: $COMMIT_SHA"
 
-          # Use jq to construct JSON payload safely
-          JSON_PAYLOAD=$(jq -n \
-            --arg bt "$TEAMCITY_BUILD_TYPE" \
-            --arg br "$TEAMCITY_BRANCH" \
-            --arg sha "$COMMIT_SHA" \
-            '{
-              buildType: { id: $bt },
-              branchName: $br,
-              properties: {
-                property: [
-                  { name: "env.GIT_BRANCH", value: $br },
-                  { name: "env.GIT_COMMIT", value: $sha }
-                ]
-              }
-            }')
+          source "$GITHUB_WORKSPACE/.teamcity-ci/.github/scripts/teamcity-queue.sh"
 
-          BODY=$(curl --fail-with-body -sS \
-            -X POST \
-            -H "Authorization: Bearer $TEAMCITY_TOKEN" \
-            -H "Content-Type: application/json" \
-            -H "Accept: application/json" \
-            --data "$JSON_PAYLOAD" \
-            "$TEAMCITY_URL/app/rest/buildQueue")
+          BODY=$(teamcity_queue_build "$TEAMCITY_BUILD_TYPE" "$TEAMCITY_BRANCH" "$COMMIT_SHA")
 
           BUILD_ID=$(echo "$BODY" | jq -r '.id // empty')
           WEB_URL=$(echo "$BODY" | jq -r '.webUrl // empty')
