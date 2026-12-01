@@ -2,11 +2,16 @@
 #include <iqtdoc/CSingletonDocApplicationComp.h>
 
 
+// STL includes
+#ifndef Q_OS_WIN
+#include <cerrno>
+#include <csignal>
+#endif
+
 // Qt includes
 #include <QtCore/QFileInfo>
-
-#if defined(Q_OS_MAC) && (QT_VERSION < 0x050000)
-#include <Carbon/Carbon.h>
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
 #endif
 
 
@@ -128,18 +133,12 @@ void CSingletonDocApplicationComp::OnComponentCreated()
 		}
 		else{
 			RunningProcessInfo* dataPtr = static_cast<RunningProcessInfo*>(m_processDataPtr->data());
-			if (dataPtr->processId == 0){
+			if ((dataPtr->processId == 0) || (dataPtr->processId == QCoreApplication::applicationPid()) || !IsProcessRunning(dataPtr->processId)){
+				// The previous instance has ended without cleaning up the shared memory, so this instance takes it over:
 				dataPtr->processId = QCoreApplication::applicationPid();
 			}
 			else{
-#if defined(Q_OS_MAC) && (QT_VERSION < 0x050000)
-				ProcessSerialNumber psn;
-				if (GetProcessForPID(dataPtr->processId, &psn) == 0){
-					m_isAlreadyRunning = true;
-				}
-#else
 				m_isAlreadyRunning = true;
-#endif//!Q_OS_MAC
 			}
 		}
 	}
@@ -165,6 +164,26 @@ void CSingletonDocApplicationComp::OnComponentDestroyed()
 
 
 // private methods
+
+bool CSingletonDocApplicationComp::IsProcessRunning(qint64 processId)
+{
+#ifdef Q_OS_WIN
+	HANDLE processHandle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(processId));
+	if (processHandle == NULL){
+		return GetLastError() == ERROR_ACCESS_DENIED;
+	}
+
+	DWORD exitCode = 0;
+	bool retVal = (GetExitCodeProcess(processHandle, &exitCode) != FALSE) && (exitCode == STILL_ACTIVE);
+
+	CloseHandle(processHandle);
+
+	return retVal;
+#else
+	return (kill(static_cast<pid_t>(processId), 0) == 0) || (errno == EPERM);
+#endif
+}
+
 
 void CSingletonDocApplicationComp::ShareDocumentsForOpening(int argc, char** argv)
 {
