@@ -67,6 +67,12 @@ private:
 	void ShareDocumentsForOpening(int argc, char** argv);
 	QStringList PopDocumentsForOpening() const;
 
+	/**
+		Check if a process with the given ID is alive.
+		The shared memory can outlive a killed application (SysV segments on Linux, a process held by a debugger on Windows), so the stored ID cannot be trusted alone.
+	*/
+	static bool IsProcessRunning(qint64 processId);
+
 private Q_SLOTS:
 	void OnUpdateDocumentList();
 
