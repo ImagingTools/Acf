@@ -55,14 +55,6 @@ if(ACF_MODERN_CMAKE)
 	define_link_scope_var(ACF_APPLICATION_LINK_SCOPE "PRIVATE" "Link scope used by executables linking their dependencies")
 endif()
 
-if(DEFINED ENV{ACFDIR_BUILD})
-	set(ACFDIR_BUILD "$ENV{ACFDIR_BUILD}")
-else()
-	set(ACFDIR_BUILD ${ACFDIR})
-endif()
-
-file(TO_CMAKE_PATH "${ACFDIR_BUILD}" ACFDIR_BUILD)
-
 # AuxInclude for generated files — always needed (build-tree-specific, not
 # carried by imported targets).
 include_directories("${ACFDIR_BUILD}/AuxInclude/${TARGETNAME}")
