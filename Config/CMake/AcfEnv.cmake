@@ -6,9 +6,6 @@ if(NOT DEFINED ACFDIR)
 	set(ACFDIR "$ENV{ACFDIR}")
 endif()
 
-# Normalize to forward slashes: Windows paths like "C:\ImagingTools\..." break
-# CMake code that re-parses the value (e.g. write_basic_package_version_file()
-# fails with "Invalid character escape '\I'").
 file(TO_CMAKE_PATH "${ACFDIR}" ACFDIR)
 
 if(NOT DEFINED QTDIR)
