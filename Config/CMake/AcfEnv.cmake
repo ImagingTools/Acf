@@ -6,6 +6,8 @@ if(NOT DEFINED ACFDIR)
 	set(ACFDIR "$ENV{ACFDIR}")
 endif()
 
+file(TO_CMAKE_PATH "${ACFDIR}" ACFDIR)
+
 if(NOT DEFINED QTDIR)
 	file(TO_CMAKE_PATH "$ENV{QTDIR}" QTDIR)
 endif()
@@ -48,12 +50,6 @@ if(ACF_MODERN_CMAKE)
 	define_link_scope_var(ACF_LIBRARY_LINK_SCOPE "PUBLIC" "Link scope used by inter-library dependencies")
 	define_link_scope_var(ACF_PACKAGE_LINK_SCOPE "PRIVATE" "Link scope used by package (Pck) libraries linking their dependencies")
 	define_link_scope_var(ACF_APPLICATION_LINK_SCOPE "PRIVATE" "Link scope used by executables linking their dependencies")
-endif()
-
-if(DEFINED ENV{ACFDIR_BUILD})
-	set(ACFDIR_BUILD "$ENV{ACFDIR_BUILD}")
-else()
-	set(ACFDIR_BUILD ${ACFDIR})
 endif()
 
 # AuxInclude for generated files — always needed (build-tree-specific, not
