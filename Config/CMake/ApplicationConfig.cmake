@@ -42,6 +42,12 @@ endif()
 
 if(ACF_CONVERT_FILES)
 	set_target_properties( ${PROJECT_NAME} PROPERTIES LINK_FLAGS ${RC_COMPILE_FILE} )
+
+	# The .res reaches the linker only as a flag, so the link must wait for the target that compiles it.
+	if(TARGET COMPILE_RES${PROJECT_NAME})
+		add_dependencies(${PROJECT_NAME} COMPILE_RES${PROJECT_NAME})
+		set_property(TARGET ${PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS ${RC_COMPILE_FILE})
+	endif()
 endif()
 
 acf_use_qt_base_modules()
