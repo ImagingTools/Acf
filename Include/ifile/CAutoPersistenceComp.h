@@ -35,6 +35,8 @@ namespace ifile
 	Enable \c StoreOnChange attribute if you want to save the object to the file each time if the object data was changed.
 	Also you can specify some time interval for permanently data storing.
 	If this parameter is set, then the object will be stored to the file in the given time interval, but only if the object data was changed.
+	Enable \c AutoReload attribute if you want to reload the object each time the file was changed by someone else.
+	Own changes of the file are recognized by the digest of the stored file contents and are not reloaded.
 	\note If the time interval for the object storing is set, the \c StoreOnChange attribute will be ignored.
 	\note Please note, that this component doesn't provide any public interfaces. The data object will be attached to the internal observer during the initialization phase of the component.
 	To enforce the instantiation of this component, you should activate 'Automatically create instance' flag in the Compositor.
@@ -127,6 +129,7 @@ private Q_SLOTS:
 	void OnTimeout();
 
 	void OnFileContentsChanged(const QString& path);
+	void OnDirectoryContentsChanged(const QString& path);
 
 private:
 	/**
@@ -136,6 +139,14 @@ private:
 
 	bool LockFile(const QString& filePath, bool store) const;
 	void UnlockFile() const;
+
+	/**
+		(Re)activate watching of the given file and its parent directory.
+		The file watcher drops a file, if it was replaced or removed, so it must be re-armed after each change.
+	*/
+	void RearmFileWatcher(const QString& filePath);
+	QString GetWatchedFilePath() const;
+	static QByteArray CalculateFileDigest(const QString& filePath);
 
 private:
 	I_REF(ibase::IRuntimeStatusProvider, m_runtimeStatusCompPtr);
@@ -236,8 +247,18 @@ private:
 	QFileSystemWatcher m_fileWatcher;
 
 	QMutex m_loadSaveMutex;
-	
-	mutable bool m_blockLoadingOnFileChanges;
+
+	/**
+		Digest of the file contents, that was last stored or loaded by this component.
+		It is used to distinguish own file changes from external ones, if \c AutoReload is enabled.
+	*/
+	QByteArray m_knownFileDigest;
+	mutable QMutex m_knownFileDigestMutex;
+
+	/**
+		Flag indicating that file changes are being watched. Used only in the component's thread.
+	*/
+	bool m_isFileWatchingActive;
 
 #if QT_VERSION >= 0x050000
 	mutable istd::TDelPtr<QLockFile> m_lockFilePtr;

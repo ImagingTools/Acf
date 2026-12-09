@@ -5,6 +5,9 @@
 // ACF includes
 #include <ilog/CMessage.h>
 #include <iser/CMemoryWriteArchive.h>
+#include <iser/CArchiveHeaderInfo.h>
+#include <iser/CCompactXmlMemWriteArchive.h>
+#include <iser/CCompactXmlMemReadArchive.h>
 #include <istd/IInformationProvider.h>
 
 
@@ -236,6 +239,48 @@ void CLogTestRunner::testTracingConfigLevel()
 	// Test disabling tracing
 	tracingPtr->SetTracingLevel(-1);
 	QCOMPARE(tracingPtr->GetTracingLevel(), -1);
+}
+
+
+void CLogTestRunner::testTracingConfigSerializationTagName()
+{
+	ilog::ITracingConfiguration* tracingPtr = m_testPartituraInstanceCompPtr->GetInterface<ilog::ITracingConfiguration>("TracingConfig");
+	QVERIFY(tracingPtr != nullptr);
+
+	iser::ISerializable* serializablePtr = dynamic_cast<iser::ISerializable*>(tracingPtr);
+	QVERIFY(serializablePtr != nullptr);
+
+	int originalTracingLevel = tracingPtr->GetTracingLevel();
+
+	// Archives created before ACF version 6447 use the misspelled tag name:
+	iser::CArchiveHeaderInfo oldVersionInfo;
+	QVERIFY(oldVersionInfo.InsertVersionId(iser::IVersionInfo::AcfVersionId, 6446, "ACF"));
+
+	iser::CCompactXmlMemWriteArchive oldArchive(&oldVersionInfo);
+	QVERIFY(serializablePtr->Serialize(oldArchive));
+	QByteArray oldXml = oldArchive.GetString();
+	QVERIFY(oldXml.contains("TacingLevel"));
+	QVERIFY(!oldXml.contains("TracingLevel"));
+
+	// The tag name used for an older archive must not stick for the newer archives in the same process:
+	iser::CArchiveHeaderInfo newVersionInfo;
+	QVERIFY(newVersionInfo.InsertVersionId(iser::IVersionInfo::AcfVersionId, 6447, "ACF"));
+
+	tracingPtr->SetTracingLevel(3);
+
+	iser::CCompactXmlMemWriteArchive newArchive(&newVersionInfo);
+	QVERIFY(serializablePtr->Serialize(newArchive));
+	QByteArray newXml = newArchive.GetString();
+	QVERIFY(newXml.contains("TracingLevel"));
+	QVERIFY(!newXml.contains("TacingLevel"));
+
+	tracingPtr->SetTracingLevel(0);
+
+	iser::CCompactXmlMemReadArchive readArchive(newXml);
+	QVERIFY(serializablePtr->Serialize(readArchive));
+	QCOMPARE(tracingPtr->GetTracingLevel(), 3);
+
+	tracingPtr->SetTracingLevel(originalTracingLevel);
 }
 
 

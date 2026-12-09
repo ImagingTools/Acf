@@ -38,7 +38,7 @@
                         <Data IsEnabled="true" Value="false"/>
                     </AttributeInfo>
                     <AttributeInfo Id="StoreOnChange" Type="Boolean" ExportId="">
-                        <Data IsEnabled="true" Value="false"/>
+                        <Data IsEnabled="true" Value="true"/>
                     </AttributeInfo>
                     <AttributeInfo Id="StoreOnEnd" Type="Boolean" ExportId="">
                         <Data IsEnabled="true" Value="true"/>

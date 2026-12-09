@@ -24,6 +24,8 @@ private slots:
 	void StoreOnBeginTest();
 	void StoreIntervalTest();
 	void AutoReloadTest();
+	void AutoReloadAfterOwnStoreTest_data();
+	void AutoReloadAfterOwnStoreTest();
 	void LockingTest();
 
 	void cleanupTestCase();
@@ -31,5 +33,15 @@ private slots:
 private:
 	QString CreateTestFilePath(const QString& testName);
 	void CleanupTestFile(const QString& filePath);
+
+	/**
+		Let the selection be stored by its own persistence component and return the contents of the stored file.
+	*/
+	QByteArray CreateFileContents(iprm::ISelectionParam& selection, const QString& filePath, int selectedIndex);
+
+	/**
+		Write file as some other application would do it: in-place or by replacing the file.
+	*/
+	bool WriteFileContents(const QString& filePath, const QByteArray& contents, bool replaceFile);
 };
 

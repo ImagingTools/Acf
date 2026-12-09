@@ -34,9 +34,10 @@ The test uses a single comprehensive Partitura configuration file (`AutoPersiste
 ### 5. AutoPersistenceAutoReload
 - **AutoReload**: true
 - **RestoreOnBegin**: true
+- **StoreOnChange**: true
 - **StoreOnEnd**: true
 - **Purpose**: Tests file watching and automatic reload
-- **Validates**: Component can detect and reload external file changes
+- **Validates**: Component can detect and reload external file changes, also after its own store replaced the file (`AutoReloadAfterOwnStoreTest`)
 
 ### 6. AutoPersistenceLocking
 - **StoreOnChange**: true

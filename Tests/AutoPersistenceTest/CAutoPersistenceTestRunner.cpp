@@ -6,6 +6,7 @@
 #include <QtCore/QThread>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QTemporaryDir>
 
 // ACF includes
 #include <iprm/ISelectionParam.h>
@@ -43,6 +44,51 @@ void CAutoPersistenceTestRunner::CleanupTestFile(const QString& filePath)
 	if (QFile::exists(lockFilePath)){
 		QFile::remove(lockFilePath);
 	}
+}
+
+
+QByteArray CAutoPersistenceTestRunner::CreateFileContents(iprm::ISelectionParam& selection, const QString& filePath, int selectedIndex)
+{
+	// Selection is stored on change:
+	if (!selection.SetSelectedOptionIndex(selectedIndex)){
+		return QByteArray();
+	}
+
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly)){
+		return QByteArray();
+	}
+
+	return file.readAll();
+}
+
+
+bool CAutoPersistenceTestRunner::WriteFileContents(const QString& filePath, const QByteArray& contents, bool replaceFile)
+{
+	if (contents.isEmpty()){
+		return false;
+	}
+
+	QString writtenFilePath = replaceFile ? filePath + ".new" : filePath;
+
+	QFile file(writtenFilePath);
+	if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)){
+		return false;
+	}
+
+	if (file.write(contents) != contents.size()){
+		return false;
+	}
+
+	file.close();
+
+	if (replaceFile){
+		QFile::remove(filePath);
+
+		return QFile::rename(writtenFilePath, filePath);
+	}
+
+	return true;
 }
 
 
@@ -250,6 +296,80 @@ void CAutoPersistenceTestRunner::AutoReloadTest()
 	}
 	
 	CleanupTestFile(filePath);
+}
+
+
+void CAutoPersistenceTestRunner::AutoReloadAfterOwnStoreTest_data()
+{
+	QTest::addColumn<bool>("fileExistsOnStart");
+
+	QTest::newRow("existing file") << true;
+	QTest::newRow("file created by own store") << false;
+}
+
+
+void CAutoPersistenceTestRunner::AutoReloadAfterOwnStoreTest()
+{
+	QFETCH(bool, fileExistsOnStart);
+
+	// The component stores via a file in the system temp folder, so the target files must be placed elsewhere:
+	QTemporaryDir tempDir;
+	QVERIFY(tempDir.isValid());
+
+	QString filePath = tempDir.path() + "/AutoReloadAfterOwnStore_test.xml";
+	QString writerFilePath = tempDir.path() + "/AutoReloadAfterOwnStoreWriter_test.xml";
+
+	{
+		// Second instance simulates an external application writing the same data format:
+		CAutoPersistenceTest writer;
+		writer.EnsureAutoInitComponentsCreated();
+
+		ifile::IFileNameParam* writerFilePathPtr = writer.GetInterface<ifile::IFileNameParam>("FilePathAutoReload");
+		QVERIFY(writerFilePathPtr != nullptr);
+		writerFilePathPtr->SetPath(writerFilePath);
+
+		iprm::ISelectionParam* writerSelectionPtr = writer.GetInterface<iprm::ISelectionParam>("SelectionAutoReload");
+		QVERIFY(writerSelectionPtr != nullptr);
+
+		if (fileExistsOnStart){
+			QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 1), false));
+		}
+
+		CAutoPersistenceTest test;
+		test.EnsureAutoInitComponentsCreated();
+
+		ifile::IFileNameParam* filePathPtr = test.GetInterface<ifile::IFileNameParam>("FilePathAutoReload");
+		QVERIFY(filePathPtr != nullptr);
+		filePathPtr->SetPath(filePath);
+
+		iprm::ISelectionParam* selectionPtr = test.GetInterface<iprm::ISelectionParam>("SelectionAutoReload");
+		QVERIFY(selectionPtr != nullptr);
+		if (fileExistsOnStart){
+			QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 1);
+		}
+
+		// Own store replaces (or creates) the watched file:
+		QVERIFY(selectionPtr->SetSelectedOptionIndex(2));
+		QTest::qWait(500);
+		QVERIFY(QFile::exists(filePath));
+		QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 2);
+
+		// External in-place modification after own store must be reloaded:
+		QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 5), false));
+		QTRY_COMPARE_WITH_TIMEOUT(selectionPtr->GetSelectedOptionIndex(), 5, 5000);
+
+		// Second external modification, this time by replacing the file:
+		QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 7), true));
+		QTRY_COMPARE_WITH_TIMEOUT(selectionPtr->GetSelectedOptionIndex(), 7, 5000);
+
+		// Own store again, the following external modification must not be swallowed:
+		QVERIFY(selectionPtr->SetSelectedOptionIndex(3));
+		QTest::qWait(500);
+		QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 3);
+
+		QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 9), false));
+		QTRY_COMPARE_WITH_TIMEOUT(selectionPtr->GetSelectedOptionIndex(), 9, 5000);
+	}
 }
 
 
