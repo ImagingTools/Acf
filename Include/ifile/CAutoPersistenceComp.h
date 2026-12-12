@@ -128,6 +128,10 @@ private Q_SLOTS:
 	*/
 	void OnTimeout();
 
+	/**
+		Slot triggered if the watched file was changed or should be checked for changes (e.g. after own store).
+		Nested calls (e.g. from the store triggered by the reload itself) are ignored.
+	*/
 	void OnFileContentsChanged(const QString& path);
 	void OnDirectoryContentsChanged(const QString& path);
 
@@ -145,7 +149,13 @@ private:
 		The file watcher drops a file, if it was replaced or removed, so it must be re-armed after each change.
 	*/
 	void RearmFileWatcher(const QString& filePath);
+
+	/**
+		Re-arm the watcher, compare the contents of the watched file with the known ones and reload the object, if the file was changed by someone else.
+	*/
+	void CheckFileContents(const QString& path);
 	QString GetWatchedFilePath() const;
+	void SetKnownFileDigest(const QByteArray& digest);
 	static QByteArray CalculateFileDigest(const QString& filePath);
 
 private:
@@ -253,12 +263,33 @@ private:
 		It is used to distinguish own file changes from external ones, if \c AutoReload is enabled.
 	*/
 	QByteArray m_knownFileDigest;
+
+	/**
+		Path of the file, whose change notification was received during a running store.
+		The check of this file is done after the store is finished.
+	*/
+	QString m_deferredFileCheckPath;
+
+	/**
+		Mutex protecting \c m_knownFileDigest and \c m_deferredFileCheckPath.
+	*/
 	mutable QMutex m_knownFileDigestMutex;
+
+	/**
+		Number of running stores of the watched file.
+		While a store is running, the file can be incomplete, so the change notifications are deferred until the store is finished.
+	*/
+	std::atomic<int> m_activeStoreCount;
 
 	/**
 		Flag indicating that file changes are being watched. Used only in the component's thread.
 	*/
 	bool m_isFileWatchingActive;
+
+	/**
+		Flag indicating that the file check is running. Used only in the component's thread to prevent nested checks.
+	*/
+	bool m_isFileCheckActive;
 
 #if QT_VERSION >= 0x050000
 	mutable istd::TDelPtr<QLockFile> m_lockFilePtr;

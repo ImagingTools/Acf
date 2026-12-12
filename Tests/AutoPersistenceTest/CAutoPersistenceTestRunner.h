@@ -8,6 +8,7 @@
 #include <QtTest/QtTest>
 
 // ACF includes
+#include <ilog/IMessageContainer.h>
 #include <iprm/ISelectionParam.h>
 #include <ifile/IFileNameParam.h>
 #include <itest/CStandardTestExecutor.h>
@@ -43,5 +44,16 @@ private:
 		Write file as some other application would do it: in-place or by replacing the file.
 	*/
 	bool WriteFileContents(const QString& filePath, const QByteArray& contents, bool replaceFile);
+
+	/**
+		Change the selection without triggering the store of its persistence component.
+		The object differs from the stored file then, so an unwanted reload of the file becomes visible.
+	*/
+	bool SetSelectionWithoutStore(iprm::ISelectionParam& selection, int selectedIndex);
+
+	/**
+		Count the messages of the persistence component reporting a detected (external) change of the watched file.
+	*/
+	int CountDetectedFileChanges(const ilog::IMessageContainer& log) const;
 };
 

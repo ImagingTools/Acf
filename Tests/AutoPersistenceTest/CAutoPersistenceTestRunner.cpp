@@ -9,6 +9,7 @@
 #include <QtCore/QTemporaryDir>
 
 // ACF includes
+#include <istd/CChangeNotifier.h>
 #include <iprm/ISelectionParam.h>
 
 
@@ -89,6 +90,33 @@ bool CAutoPersistenceTestRunner::WriteFileContents(const QString& filePath, cons
 	}
 
 	return true;
+}
+
+
+bool CAutoPersistenceTestRunner::SetSelectionWithoutStore(iprm::ISelectionParam& selection, int selectedIndex)
+{
+	// Changes marked as CF_NO_UNDO are ignored by the persistence component. The nested change notifications are merged into one:
+	static const istd::IChangeable::ChangeSet noUndoChangeSet(istd::IChangeable::CF_NO_UNDO);
+
+	istd::CChangeNotifier notifier(&selection, &noUndoChangeSet);
+	Q_UNUSED(notifier);
+
+	return selection.SetSelectedOptionIndex(selectedIndex);
+}
+
+
+int CAutoPersistenceTestRunner::CountDetectedFileChanges(const ilog::IMessageContainer& log) const
+{
+	int retVal = 0;
+
+	ilog::IMessageContainer::Messages messages = log.GetMessages();
+	for (const ilog::IMessageConsumer::MessagePtr& messagePtr : messages){
+		if (messagePtr.IsValid() && messagePtr->GetInformationDescription().startsWith("Detected change of file")){
+			++retVal;
+		}
+	}
+
+	return retVal;
 }
 
 
@@ -344,28 +372,54 @@ void CAutoPersistenceTestRunner::AutoReloadAfterOwnStoreTest()
 
 		iprm::ISelectionParam* selectionPtr = test.GetInterface<iprm::ISelectionParam>("SelectionAutoReload");
 		QVERIFY(selectionPtr != nullptr);
+
+		// Each reload of the file is reported by the persistence component:
+		ilog::IMessageContainer* logPtr = test.GetInterface<ilog::IMessageContainer>("LogAutoReload");
+		QVERIFY(logPtr != nullptr);
+
 		if (fileExistsOnStart){
 			QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 1);
+
+			// Rewriting the loaded contents is not a change of the file:
+			QFile loadedFile(filePath);
+			QVERIFY(loadedFile.open(QIODevice::ReadOnly));
+			QByteArray loadedContents = loadedFile.readAll();
+			loadedFile.close();
+
+			QVERIFY(WriteFileContents(filePath, loadedContents, false));
+			QTest::qWait(500);
+			QCOMPARE(CountDetectedFileChanges(*logPtr), 0);
 		}
 
 		// Own store replaces (or creates) the watched file:
 		QVERIFY(selectionPtr->SetSelectedOptionIndex(2));
-		QTest::qWait(500);
 		QVERIFY(QFile::exists(filePath));
-		QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 2);
+
+		// The own store must not be reloaded. The object is changed without store, so such a reload would reset it to the stored value:
+		QVERIFY(SetSelectionWithoutStore(*selectionPtr, 4));
+		QTest::qWait(500);
+		QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 4);
+		QCOMPARE(CountDetectedFileChanges(*logPtr), 0);
 
 		// External in-place modification after own store must be reloaded:
 		QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 5), false));
 		QTRY_COMPARE_WITH_TIMEOUT(selectionPtr->GetSelectedOptionIndex(), 5, 5000);
+		QVERIFY(CountDetectedFileChanges(*logPtr) > 0);
 
 		// Second external modification, this time by replacing the file:
 		QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 7), true));
 		QTRY_COMPARE_WITH_TIMEOUT(selectionPtr->GetSelectedOptionIndex(), 7, 5000);
 
+		// Let the pending notifications of the external modifications be processed, before the messages are reset:
+		QTest::qWait(500);
+		logPtr->ClearMessages();
+
 		// Own store again, the following external modification must not be swallowed:
 		QVERIFY(selectionPtr->SetSelectedOptionIndex(3));
+		QVERIFY(SetSelectionWithoutStore(*selectionPtr, 6));
 		QTest::qWait(500);
-		QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 3);
+		QCOMPARE(selectionPtr->GetSelectedOptionIndex(), 6);
+		QCOMPARE(CountDetectedFileChanges(*logPtr), 0);
 
 		QVERIFY(WriteFileContents(filePath, CreateFileContents(*writerSelectionPtr, writerFilePath, 9), false));
 		QTRY_COMPARE_WITH_TIMEOUT(selectionPtr->GetSelectedOptionIndex(), 9, 5000);
