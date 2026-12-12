@@ -46,7 +46,8 @@ bool CTracingConfigurationComp::Serialize(iser::IArchive& archive)
 		tracingLevelTagName = QByteArrayLiteral("TacingLevel");
 	}
 
-	static iser::CArchiveTag tracingLevelTag(tracingLevelTagName, "Level of message tracing", iser::CArchiveTag::TT_LEAF);
+	// The tag name depends on the archive version, so the tag must not be static:
+	iser::CArchiveTag tracingLevelTag(tracingLevelTagName, "Level of message tracing", iser::CArchiveTag::TT_LEAF);
 
 	istd::CChangeNotifier notifier(archive.IsStoring() ? nullptr : this);
 	Q_UNUSED(notifier);

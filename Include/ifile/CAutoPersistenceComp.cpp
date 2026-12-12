@@ -13,6 +13,7 @@
 #include <QtCore>
 #endif
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QCryptographicHash>
 
 // ACF includes
 #include <istd/CSystem.h>
@@ -28,7 +29,9 @@ namespace ifile
 CAutoPersistenceComp::CAutoPersistenceComp()
 :	m_isObjectChanged(false),
 	m_isLoadedFromFile(false),
-	m_blockLoadingOnFileChanges(false)
+	m_activeStoreCount(0),
+	m_isFileWatchingActive(false),
+	m_isFileCheckActive(false)
 {
 }
 
@@ -68,8 +71,15 @@ bool CAutoPersistenceComp::LoadObject(const QString& filePath)
 			SendVerboseMessage(tr("Load data from file %1").arg(filePath));
 		}
 
+		// If the watched file itself is loaded, its digest must be known, so that only real changes of the file will be reloaded:
+		bool isWatchedFile = *m_reloadOnFileChangeAttrPtr && !filePath.isEmpty() && (QFileInfo(filePath).absoluteFilePath() == GetWatchedFilePath());
+
 		if (LockFile(filePath, false)){
 			if (m_loadSaveMutex.tryLock()){
+				QByteArray fileDigest;
+				if (isWatchedFile){
+					fileDigest = CalculateFileDigest(filePath);
+				}
 
 				int operationState = m_fileLoaderCompPtr->LoadFromFile(*m_objectCompPtr, filePath);
 
@@ -77,6 +87,10 @@ bool CAutoPersistenceComp::LoadObject(const QString& filePath)
 
 				if (operationState == ifile::IFilePersistence::OS_OK){
 					m_isLoadedFromFile = true;
+
+					if (isWatchedFile){
+						SetKnownFileDigest(fileDigest);
+					}
 
 					retVal = true;
 				}
@@ -102,16 +116,20 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 			filePath = m_filePathCompPtr->GetPath();
 		}
 
+		bool isFileWatched = *m_reloadOnFileChangeAttrPtr && !filePath.isEmpty();
+		bool isFileReplaced = false;
+
+		if (isFileWatched){
+			// The file can be incomplete during the store, so the change notifications are deferred until the store is finished:
+			++m_activeStoreCount;
+		}
+
 		if (IsVerboseEnabled()){
 			SendVerboseMessage(tr("Save data to file %1").arg(filePath));
 		}
 
 		if (LockFile(filePath, true)){
 			if (m_loadSaveMutex.tryLock()){
-				if (*m_reloadOnFileChangeAttrPtr){
-					m_blockLoadingOnFileChanges = true;
-				}
-
 				QString tempFilePath;
 				if (!filePath.isEmpty()){
 					tempFilePath = QDir::tempPath() + "/" + QFileInfo(filePath).fileName();
@@ -122,12 +140,29 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 					retVal = true;
 
 					if (!filePath.isEmpty()){
+						// Register the digest before the file is replaced, so the change notification of the own store will be recognized:
+						QByteArray previousDigest;
+						if (isFileWatched){
+							QByteArray storedDigest = CalculateFileDigest(tempFilePath);
+
+							QMutexLocker digestLock(&m_knownFileDigestMutex);
+							previousDigest = m_knownFileDigest;
+							m_knownFileDigest = storedDigest;
+						}
+
 						QString targetFolder = QFileInfo(filePath).absolutePath();
 						if (istd::CSystem::FileMove(tempFilePath, targetFolder, true)){
 							m_isLoadedFromFile = true;
+
+							isFileReplaced = true;
 						}
 						else{
 							SendErrorMessage(0, tr("File could not be moved to the target location '%1'").arg(targetFolder));
+
+							if (isFileWatched){
+								QMutexLocker digestLock(&m_knownFileDigestMutex);
+								m_knownFileDigest = previousDigest;
+							}
 
 							retVal = false;
 						}
@@ -142,6 +177,33 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 		}
 
 		UnlockFile();
+
+		if (isFileWatched){
+			QString deferredFilePath;
+			{
+				QMutexLocker digestLock(&m_knownFileDigestMutex);
+
+				// The store is finished, change notifications are not deferred anymore:
+				if (--m_activeStoreCount == 0){
+					deferredFilePath = m_deferredFileCheckPath;
+					m_deferredFileCheckPath.clear();
+				}
+			}
+
+			// The store can be done in a worker thread, so the checks are delegated to the component's thread.
+			// The check is done only if the file was really replaced: if the store failed, the file on the disk is still the old one
+			// and reloading it would discard the object changes, that could not be stored.
+			QString storedFilePath = QFileInfo(filePath).absoluteFilePath();
+			if (isFileReplaced){
+				// The file was replaced, so the watcher has to be re-armed and changes made meanwhile by others have to be checked:
+				QMetaObject::invokeMethod(this, "OnFileContentsChanged", Qt::AutoConnection, Q_ARG(QString, storedFilePath));
+			}
+
+			if (!deferredFilePath.isEmpty() && (!isFileReplaced || (deferredFilePath != storedFilePath))){
+				// Change notification received during the store must be processed now:
+				QMetaObject::invokeMethod(this, "OnFileContentsChanged", Qt::AutoConnection, Q_ARG(QString, deferredFilePath));
+			}
+		}
 	}
 
 	return retVal;
@@ -182,11 +244,12 @@ void CAutoPersistenceComp::OnComponentCreated()
 	}
 
 	if (*m_reloadOnFileChangeAttrPtr){
-		m_blockLoadingOnFileChanges = false;
-
-		m_fileWatcher.addPath(filePath);
-
 		connect(&m_fileWatcher, SIGNAL(fileChanged(const QString&)), this, SLOT(OnFileContentsChanged(const QString&)));
+		connect(&m_fileWatcher, SIGNAL(directoryChanged(const QString&)), this, SLOT(OnDirectoryContentsChanged(const QString&)));
+
+		m_isFileWatchingActive = true;
+
+		RearmFileWatcher(GetWatchedFilePath());
 	}
 
 	if (m_runtimeStatusCompPtr.IsValid() &&	m_runtimeStatusModelCompPtr.IsValid()){
@@ -206,6 +269,9 @@ void CAutoPersistenceComp::OnComponentDestroyed()
 	if (!m_runtimeStatusCompPtr.IsValid() || !m_runtimeStatusModelCompPtr.IsValid()){
 		disconnect(&m_storingTimer, SIGNAL(timeout()), this, SLOT(OnTimeout()));
 		disconnect(&m_fileWatcher, SIGNAL(fileChanged(const QString&)), this, SLOT(OnFileContentsChanged(const QString&)));
+		disconnect(&m_fileWatcher, SIGNAL(directoryChanged(const QString&)), this, SLOT(OnDirectoryContentsChanged(const QString&)));
+
+		m_isFileWatchingActive = false;
 
 		m_storingFuture.waitForFinished();
 
@@ -247,6 +313,13 @@ void CAutoPersistenceComp::OnModelChanged(int modelId, const istd::IChangeable::
 				if (!m_fileWatcher.files().isEmpty()){
 					m_fileWatcher.removePaths(m_fileWatcher.files());
 				}
+
+				if (!m_fileWatcher.directories().isEmpty()){
+					m_fileWatcher.removePaths(m_fileWatcher.directories());
+				}
+
+				QMutexLocker digestLock(&m_knownFileDigestMutex);
+				m_knownFileDigest.clear();
 			}
 
 			if (*m_restoreOnBeginAttrPtr && !m_isLoadedFromFile){
@@ -260,11 +333,11 @@ void CAutoPersistenceComp::OnModelChanged(int modelId, const istd::IChangeable::
 					filePath = fileInfo.absoluteFilePath();
 
 					LoadObject(filePath);
-
-					if (*m_reloadOnFileChangeAttrPtr){
-						m_fileWatcher.addPath(filePath);
-					}
 				}
+			}
+
+			if (*m_reloadOnFileChangeAttrPtr){
+				RearmFileWatcher(GetWatchedFilePath());
 			}
 		}
 		break;
@@ -273,6 +346,9 @@ void CAutoPersistenceComp::OnModelChanged(int modelId, const istd::IChangeable::
 			if (m_runtimeStatusCompPtr->GetRuntimeStatus() == ibase::IRuntimeStatusProvider::RS_SHUTDOWN){
 				disconnect(&m_storingTimer, SIGNAL(timeout()), this, SLOT(OnTimeout()));
 				disconnect(&m_fileWatcher, SIGNAL(fileChanged(const QString&)), this, SLOT(OnFileContentsChanged(const QString&)));
+				disconnect(&m_fileWatcher, SIGNAL(directoryChanged(const QString&)), this, SLOT(OnDirectoryContentsChanged(const QString&)));
+
+				m_isFileWatchingActive = false;
 
 				m_storingFuture.waitForFinished();
 
@@ -321,19 +397,55 @@ void CAutoPersistenceComp::OnTimeout()
 
 void CAutoPersistenceComp::OnFileContentsChanged(const QString& path)
 {
+	if (!m_isFileWatchingActive){
+		return;
+	}
+
+	// The reload changes the object, which can trigger a (failing) store and its check of the file. The running check covers it already:
+	if (m_isFileCheckActive){
+		return;
+	}
+
+	m_isFileCheckActive = true;
+
+	CheckFileContents(path);
+
+	m_isFileCheckActive = false;
+}
+
+
+void CAutoPersistenceComp::OnDirectoryContentsChanged(const QString& /*path*/)
+{
+	// Watcher drops the file, if it was removed or replaced (e.g. atomic save). Pick it up again, if it appeared again:
+	QString filePath = GetWatchedFilePath();
+	if (filePath.isEmpty() || m_fileWatcher.files().contains(filePath)){
+		return;
+	}
+
+	if (QFile::exists(filePath)){
+		OnFileContentsChanged(filePath);
+	}
+}
+
+
+// private methods
+
+bool CAutoPersistenceComp::TryStartIntervalStore()
+{
+	if (		m_storeIntervalAttrPtr.IsValid() &&
+				!QCoreApplication::startingUp() &&
+				!m_storingTimer.isActive()){
+		m_storingTimer.start(qMax(1, int(*m_storeIntervalAttrPtr * 1000)));
+	}
+
+	return m_storingTimer.isActive();
+}
+
+
+void CAutoPersistenceComp::CheckFileContents(const QString& path)
+{
 	if (!m_objectCompPtr.IsValid() || !m_fileLoaderCompPtr.IsValid()){
 		return;
-	}
-
-	// File was updated by own call of StoreObject:
-	if (*m_reloadOnFileChangeAttrPtr && m_blockLoadingOnFileChanges){
-		m_blockLoadingOnFileChanges = false;
-
-		return;
-	}
-
-	if (IsVerboseEnabled()){
-		SendVerboseMessage(tr("Detected change of file %1").arg(path));
 	}
 
 	if (path.isEmpty()){
@@ -341,6 +453,43 @@ void CAutoPersistenceComp::OnFileContentsChanged(const QString& path)
 		LoadObject(path);
 
 		return;
+	}
+
+	// The notification can be outdated, e.g. the check after a store in a worker thread, while the file path was changed meanwhile:
+	if (path != GetWatchedFilePath()){
+		return;
+	}
+
+	// The file is being written by own store in a worker thread, so it can be incomplete. It will be checked after the store is finished:
+	// The counter is checked under the mutex, so the deferred path cannot be missed by the finishing store:
+	{
+		QMutexLocker digestLock(&m_knownFileDigestMutex);
+		if (m_activeStoreCount > 0){
+			m_deferredFileCheckPath = path;
+
+			return;
+		}
+	}
+
+	// Re-arm the watcher before reading the file, so that each later change will be notified again:
+	RearmFileWatcher(path);
+
+	if (!QFile::exists(path)){
+		// File is being replaced, it will be checked again on the directory change
+		return;
+	}
+
+	// File contents are equal to the last stored or loaded ones (e.g. own call of StoreObject):
+	QByteArray currentDigest = CalculateFileDigest(path);
+	if (!currentDigest.isEmpty()){
+		QMutexLocker digestLock(&m_knownFileDigestMutex);
+		if (currentDigest == m_knownFileDigest){
+			return;
+		}
+	}
+
+	if (IsVerboseEnabled()){
+		SendVerboseMessage(tr("Detected change of file %1").arg(path));
 	}
 
 	QString tempPath;
@@ -357,14 +506,13 @@ void CAutoPersistenceComp::OnFileContentsChanged(const QString& path)
 		if (QFile::copy(path, tempFileName)){
 			UnlockFile();
 
-			LoadObject(tempFileName);
+			QByteArray loadedDigest = CalculateFileDigest(tempFileName);
+
+			if (LoadObject(tempFileName)){
+				SetKnownFileDigest(loadedDigest);
+			}
 
 			QFile::remove(tempFileName);
-
-			if (!m_fileWatcher.files().isEmpty()){
-				m_fileWatcher.removePaths(m_fileWatcher.files());
-			}
-			m_fileWatcher.addPath(path);
 		}
 	}
 	else{
@@ -372,20 +520,6 @@ void CAutoPersistenceComp::OnFileContentsChanged(const QString& path)
 	}
 
 	UnlockFile();
-}
-
-
-// private methods
-
-bool CAutoPersistenceComp::TryStartIntervalStore()
-{
-	if (		m_storeIntervalAttrPtr.IsValid() &&
-				!QCoreApplication::startingUp() &&
-				!m_storingTimer.isActive()){
-		m_storingTimer.start(qMax(1, int(*m_storeIntervalAttrPtr * 1000)));
-	}
-
-	return m_storingTimer.isActive();
 }
 
 
@@ -439,6 +573,72 @@ void CAutoPersistenceComp::UnlockFile() const
 		m_lockFilePtr.Reset();
 	}
 #endif
+}
+
+
+void CAutoPersistenceComp::RearmFileWatcher(const QString& filePath)
+{
+	if (filePath.isEmpty()){
+		return;
+	}
+
+	QFileInfo fileInfo(filePath);
+
+	QString directoryPath = fileInfo.absolutePath();
+	if (!m_fileWatcher.directories().contains(directoryPath) && QFileInfo(directoryPath).isDir()){
+		m_fileWatcher.addPath(directoryPath);
+	}
+
+	if (m_fileWatcher.files().contains(filePath)){
+		m_fileWatcher.removePath(filePath);
+	}
+
+	if (fileInfo.exists()){
+		m_fileWatcher.addPath(filePath);
+	}
+}
+
+
+QString CAutoPersistenceComp::GetWatchedFilePath() const
+{
+	if (m_filePathCompPtr.IsValid()){
+		QString filePath = m_filePathCompPtr->GetPath();
+		if (!filePath.isEmpty()){
+			return QFileInfo(filePath).absoluteFilePath();
+		}
+	}
+
+	return QString();
+}
+
+
+void CAutoPersistenceComp::SetKnownFileDigest(const QByteArray& digest)
+{
+	QMutexLocker digestLock(&m_knownFileDigestMutex);
+
+	m_knownFileDigest = digest;
+}
+
+
+QByteArray CAutoPersistenceComp::CalculateFileDigest(const QString& filePath)
+{
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly)){
+		return QByteArray();
+	}
+
+	QCryptographicHash hash(QCryptographicHash::Sha1);
+
+#if QT_VERSION >= 0x050000
+	// Read the file in chunks, not the whole contents at once:
+	if (!hash.addData(&file)){
+		return QByteArray();
+	}
+#else
+	hash.addData(file.readAll());
+#endif
+
+	return hash.result();
 }
 
 

@@ -29,6 +29,7 @@ private slots:
 	void testLogRouterMessageRouting();
 	void testTracingConfigCreation();
 	void testTracingConfigLevel();
+	void testTracingConfigSerializationTagName();
 	void testStreamLogFiltering();
 	void testMessageSerialization();
 
