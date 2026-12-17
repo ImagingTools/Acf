@@ -6,7 +6,6 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QMap>
 #include <QtCore/QReadWriteLock>
-#include <QtCore/QRecursiveMutex>
 #include <QtCore/QWaitCondition>
 
 // ACF includes
@@ -15,6 +14,7 @@
 #include <icomp/ICompositeComponent.h>
 #include <icomp/IRegistry.h>
 #include <icomp/CCompositeComponentContext.h>
+#include <icomp/CCompositeLock.h>
 #include <icomp/CInterfaceManipBase.h>
 
 
@@ -136,11 +136,10 @@ private:
 	mutable bool m_autoInitialized;
 	mutable IRegistry::Ids m_autoInitComponentIds;
 
-#if QT_VERSION >= 0x060000
-	mutable QRecursiveMutex m_mutex;
-#else
-	mutable QMutex m_mutex;
-#endif
+	/**
+		Serializes the creation of the subcomponents, see \c CCompositeLock.
+	*/
+	mutable CCompositeLock m_lock;
 };
 
 
