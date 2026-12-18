@@ -370,6 +370,126 @@ void CIdocCompTest::testUndoManagerVersionDependentDocument()
 }
 
 
+// Tests for CDocumentStateComparator::SetStoredDocumentState
+
+void CIdocCompTest::testSetStoredDocumentStateEqual()
+{
+	ValueDocumentModel document;
+	document.SetValue(5);
+
+	TestDocumentStateComparatorModel comparator;
+	QVERIFY(document.AttachObserver(&comparator));
+	QVERIFY(!comparator.HasStoredDocumentState());
+
+	CValueDocument storedState(5);
+	QVERIFY(comparator.SetStoredDocumentState(storedState));
+	QVERIFY(comparator.HasStoredDocumentState());
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	// Changes of the observed document are compared against the explicitly set state.
+	document.SetValue(6);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+
+	document.SetValue(5);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	document.DetachObserver(&comparator);
+}
+
+
+void CIdocCompTest::testSetStoredDocumentStateDifferent()
+{
+	ValueDocumentModel document;
+	document.SetValue(5);
+
+	TestDocumentStateComparatorModel comparator;
+	QVERIFY(document.AttachObserver(&comparator));
+
+	CValueDocument storedState(7);
+	QVERIFY(comparator.SetStoredDocumentState(storedState));
+	QVERIFY(comparator.HasStoredDocumentState());
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+
+	// The explicitly set state is used for restoring the observed document.
+	QVERIFY(comparator.RestoreDocumentState());
+	QCOMPARE(document.GetValue(), 7);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	document.DetachObserver(&comparator);
+}
+
+
+void CIdocCompTest::testSetStoredDocumentStateWithoutObservedDocument()
+{
+	TestDocumentStateComparatorModel comparator;
+
+	CValueDocument storedState(5);
+	QVERIFY(comparator.SetStoredDocumentState(storedState));
+	QVERIFY(comparator.HasStoredDocumentState());
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
+
+	// Without an observed document there is nothing to restore.
+	QVERIFY(!comparator.RestoreDocumentState());
+}
+
+
+void CIdocCompTest::testSetStoredDocumentStateSerializationFailure()
+{
+	ValueDocumentModel document;
+	document.SetValue(5);
+
+	TestDocumentStateComparatorModel comparator;
+	QVERIFY(document.AttachObserver(&comparator));
+
+	CValueDocument validState(5);
+	QVERIFY(comparator.SetStoredDocumentState(validState));
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	// A failing serialization of the given state invalidates the previously stored state.
+	CValueDocument failingState(5);
+	failingState.SetSerializationFailing(true);
+	QVERIFY(!comparator.SetStoredDocumentState(failingState));
+	QVERIFY(!comparator.HasStoredDocumentState());
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
+	QVERIFY(!comparator.RestoreDocumentState());
+
+	// A failing serialization of the observed document makes the comparison result unknown.
+	document.SetSerializationFailing(true);
+	QVERIFY(comparator.SetStoredDocumentState(validState));
+	QVERIFY(comparator.HasStoredDocumentState());
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
+
+	document.DetachObserver(&comparator);
+}
+
+
+void CIdocCompTest::testSetStoredDocumentStateObserverNotification()
+{
+	ValueDocumentModel document;
+	document.SetValue(5);
+
+	TestDocumentStateComparatorModel comparator;
+	QVERIFY(document.AttachObserver(&comparator));
+
+	CDocumentStateObserver stateObserver;
+	QVERIFY(comparator.AttachObserver(&stateObserver));
+
+	// Observers of the comparator must see the already calculated change flag during notification.
+	stateObserver.SetExpectedDocumentChangeFlag(idoc::IDocumentStateComparator::DCF_DIFFERENT);
+	CValueDocument differentState(7);
+	QVERIFY(comparator.SetStoredDocumentState(differentState));
+	QCOMPARE(stateObserver.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+
+	stateObserver.SetExpectedDocumentChangeFlag(idoc::IDocumentStateComparator::DCF_EQUAL);
+	CValueDocument equalState(5);
+	QVERIFY(comparator.SetStoredDocumentState(equalState));
+	QCOMPARE(stateObserver.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	comparator.DetachObserver(&stateObserver);
+	document.DetachObserver(&comparator);
+}
+
+
 // Tests for CSingleDocumentTemplateComp
 
 void CIdocCompTest::testDocumentTemplateCreation()

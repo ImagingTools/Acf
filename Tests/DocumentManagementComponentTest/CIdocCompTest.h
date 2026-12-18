@@ -20,6 +20,7 @@
 #include <idoc/ITextDocument.h>
 #include <idoc/IUndoManager.h>
 #include <idoc/IDocumentTemplate.h>
+#include <idoc/CDocumentStateComparator.h>
 #include <itest/CStandardTestExecutor.h>
 #include <GeneratedFiles/DocumentManagementComponentTest/CDocumentManagementComponentTest.h>
 
@@ -44,6 +45,13 @@ private slots:
 	void testUndoManagerStateComparison();
 	void testUndoManagerObserverSeesChangedDocumentState();
 	void testUndoManagerVersionDependentDocument();
+
+	// Tests for CDocumentStateComparator::SetStoredDocumentState
+	void testSetStoredDocumentStateEqual();
+	void testSetStoredDocumentStateDifferent();
+	void testSetStoredDocumentStateWithoutObservedDocument();
+	void testSetStoredDocumentStateSerializationFailure();
+	void testSetStoredDocumentStateObserverNotification();
 
 	// Tests for CSingleDocumentTemplateComp
 	void testDocumentTemplateCreation();
@@ -144,6 +152,68 @@ private:
 	};
 
 	typedef imod::TModelWrap<CVersionDependentDocument> VersionDependentDocumentModel;
+
+	// Simple serializable fixture with a single value. Serialization can be forced to fail.
+	class CValueDocument: public virtual iser::ISerializable
+	{
+	public:
+		explicit CValueDocument(int value = 0)
+			: m_value(value),
+			m_isSerializationFailing(false)
+		{
+		}
+
+		int GetValue() const
+		{
+			return m_value;
+		}
+
+		void SetValue(int value)
+		{
+			if (m_value != value){
+				istd::CChangeNotifier notifier(this);
+				Q_UNUSED(notifier);
+
+				m_value = value;
+			}
+		}
+
+		void SetSerializationFailing(bool isFailing)
+		{
+			m_isSerializationFailing = isFailing;
+		}
+
+		// reimplemented (iser::ISerializable)
+		virtual bool Serialize(iser::IArchive& archive) override
+		{
+			static iser::CArchiveTag valueTag("Value", "Document value", iser::CArchiveTag::TT_LEAF);
+
+			if (m_isSerializationFailing){
+				return false;
+			}
+
+			bool retVal = archive.BeginTag(valueTag);
+			retVal = retVal && archive.Process(m_value);
+			retVal = retVal && archive.EndTag(valueTag);
+
+			return retVal;
+		}
+
+	private:
+		int m_value;
+		bool m_isSerializationFailing;
+	};
+
+	typedef imod::TModelWrap<CValueDocument> ValueDocumentModel;
+
+	// Exposes the protected API of CDocumentStateComparator for testing.
+	class CTestDocumentStateComparator: public idoc::CDocumentStateComparator
+	{
+	public:
+		using idoc::CDocumentStateComparator::SetStoredDocumentState;
+	};
+
+	typedef imod::TModelWrap<CTestDocumentStateComparator> TestDocumentStateComparatorModel;
 
 	std::shared_ptr<CDocumentManagementComponentTest> m_testInstanceCompPtr;
 
