@@ -513,12 +513,96 @@ void CIdocCompTest::testGetStoredDocumentState()
 }
 
 
+void CIdocCompTest::testStoredDocumentStateTransfer()
+{
+	// The state stored by one comparator, e.g. before a restart of the application...
+	ValueDocumentModel savedDocument;
+	savedDocument.SetValue(5);
+
+	TestDocumentStateComparatorModel savedComparator;
+	QVERIFY(savedDocument.AttachObserver(&savedComparator));
+	QVERIFY(savedComparator.StoreDocumentState());
+	const QByteArray storedData = savedComparator.GetStoredDocumentState();
+	savedDocument.DetachObserver(&savedComparator);
+
+	// ...is the stored state of another one, which observes the document opened in another state.
+	ValueDocumentModel document;
+	document.SetValue(9);
+
+	TestDocumentStateComparatorModel comparator;
+	QVERIFY(document.AttachObserver(&comparator));
+	QVERIFY(comparator.SetStoredDocumentState(storedData));
+	QCOMPARE(comparator.GetStoredDocumentState(), storedData);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+
+	document.SetValue(5);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	document.SetValue(8);
+	QVERIFY(comparator.RestoreDocumentState());
+	QCOMPARE(document.GetValue(), 5);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	document.DetachObserver(&comparator);
+}
+
+
+void CIdocCompTest::testStoredDocumentStateVersionInfo()
+{
+	const CUserVersionInfo versionInfo(CVersionDependentDocument::VersionedValueVersion);
+
+	VersionDependentDocumentModel document;
+	document.SetVersionedValue(1);
+
+	TestDocumentStateComparatorModel comparator;
+	comparator.SetVersionInfo(&versionInfo);
+	QVERIFY(document.AttachObserver(&comparator));
+	QVERIFY(comparator.StoreDocumentState());
+
+	// The stored data is written with the version information of the comparator.
+	const QByteArray storedData = comparator.GetStoredDocumentState();
+	QCOMPARE(storedData, CreateDocumentData(document, &versionInfo));
+	iser::CMemoryReadArchive storedArchive(storedData.constData(), int(storedData.size()));
+	quint32 storedVersion = 0;
+	QVERIFY(storedArchive.GetVersionInfo().GetVersionNumber(iser::IVersionInfo::UserVersionId, storedVersion));
+	QCOMPARE(storedVersion, quint32(CVersionDependentDocument::VersionedValueVersion));
+
+	// The version dependent data is compared and restored.
+	document.SetVersionedValue(42);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+	QVERIFY(comparator.RestoreDocumentState());
+	QCOMPARE(document.GetVersionedValue(), 1);
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	// Data written with other version information does not match the document.
+	QVERIFY(comparator.SetStoredDocumentState(CreateDocumentData(document, NULL)));
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+
+	QVERIFY(comparator.SetStoredDocumentState(storedData));
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
+
+	// Changing the version information removes the stored state.
+	comparator.SetVersionInfo(NULL);
+	QVERIFY(!comparator.HasStoredDocumentState());
+	QVERIFY(comparator.GetStoredDocumentState().isEmpty());
+
+	document.DetachObserver(&comparator);
+}
+
+
 // private static methods
 
 QByteArray CIdocCompTest::CreateValueDocumentData(int value)
 {
 	CValueDocument document(value);
-	iser::CMemoryWriteArchive archive(NULL);
+
+	return CreateDocumentData(document, NULL);
+}
+
+
+QByteArray CIdocCompTest::CreateDocumentData(iser::ISerializable& document, const iser::IVersionInfo* versionInfoPtr)
+{
+	iser::CMemoryWriteArchive archive(versionInfoPtr);
 	if (!document.Serialize(archive)){
 		return QByteArray();
 	}

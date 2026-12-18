@@ -53,6 +53,8 @@ private slots:
 	void testSetStoredDocumentStateInvalidData();
 	void testSetStoredDocumentStateObserverNotification();
 	void testGetStoredDocumentState();
+	void testStoredDocumentStateTransfer();
+	void testStoredDocumentStateVersionInfo();
 
 	// Tests for CSingleDocumentTemplateComp
 	void testDocumentTemplateCreation();
@@ -154,6 +156,42 @@ private:
 
 	typedef imod::TModelWrap<CVersionDependentDocument> VersionDependentDocumentModel;
 
+	// Version information providing only the user version.
+	class CUserVersionInfo: virtual public iser::IVersionInfo
+	{
+	public:
+		explicit CUserVersionInfo(quint32 userVersion)
+			: m_userVersion(userVersion)
+		{
+		}
+
+		// reimplemented (iser::IVersionInfo)
+		virtual VersionIds GetVersionIds() const override
+		{
+			return VersionIds({UserVersionId});
+		}
+
+		virtual bool GetVersionNumber(int versionId, quint32& result) const override
+		{
+			result = (versionId == UserVersionId)? m_userVersion: quint32(UnknownVersion);
+
+			return (versionId == UserVersionId);
+		}
+
+		virtual QString GetVersionIdDescription(int versionId) const override
+		{
+			return (versionId == UserVersionId)? QStringLiteral("User Version"): QString();
+		}
+
+		virtual QString GetEncodedVersionName(int /*versionId*/, quint32 versionNumber) const override
+		{
+			return QString::number(versionNumber);
+		}
+
+	private:
+		quint32 m_userVersion;
+	};
+
 	// Simple serializable fixture with a single value. Serialization can be forced to fail.
 	class CValueDocument: public virtual iser::ISerializable
 	{
@@ -213,6 +251,7 @@ private:
 	public:
 		using idoc::CDocumentStateComparator::SetStoredDocumentState;
 		using idoc::CDocumentStateComparator::GetStoredDocumentState;
+		using idoc::CDocumentStateComparator::SetVersionInfo;
 	};
 
 	typedef imod::TModelWrap<CTestDocumentStateComparator> TestDocumentStateComparatorModel;
@@ -221,6 +260,10 @@ private:
 		Data of a value document as the comparator stores it: serialized to a memory archive without version information.
 	*/
 	static QByteArray CreateValueDocumentData(int value);
+	/**
+		Data of the document as a comparator with the given version information stores it.
+	*/
+	static QByteArray CreateDocumentData(iser::ISerializable& document, const iser::IVersionInfo* versionInfoPtr);
 
 	std::shared_ptr<CDocumentManagementComponentTest> m_testInstanceCompPtr;
 
