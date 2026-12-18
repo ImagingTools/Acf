@@ -33,19 +33,9 @@ bool CDocumentStateComparator::StoreDocumentState()
 	istd::CChangeNotifier notifier(this);
 	Q_UNUSED(notifier);
 
-	iser::CMemoryWriteArchive& storedStateArchive = GetStoredStateArchive();
-	storedStateArchive.Reset();
+	SerializeStoredState(GetObservedObject());
 
-	iser::ISerializable* serializablePtr = GetObservedObject();
-	if ((serializablePtr != NULL) && serializablePtr->Serialize(storedStateArchive)){
-		m_stateChangedFlag = DCF_EQUAL;
-		m_hasStoredDocumentState = true;
-	}
-	else{
-		m_stateChangedFlag = DCF_UNKNOWN;
-		m_hasStoredDocumentState = false;
-	}
-
+	m_stateChangedFlag = m_hasStoredDocumentState? DCF_EQUAL: DCF_UNKNOWN;
 	m_isStateChangedFlagValid = true;
 
 	return m_hasStoredDocumentState;
@@ -78,17 +68,7 @@ bool CDocumentStateComparator::RestoreDocumentState()
 CDocumentStateComparator::DocumentChangeFlag CDocumentStateComparator::GetDocumentChangeFlag() const
 {
 	if (!m_isStateChangedFlagValid){
-		m_stateChangedFlag = DCF_UNKNOWN;
-
-		if (m_hasStoredDocumentState){
-			iser::CMemoryWriteArchive compareArchive(m_versionInfoPtr);
-
-			iser::ISerializable* serializablePtr = GetObservedObject();
-			if ((serializablePtr != NULL) && const_cast<iser::ISerializable*>(serializablePtr)->Serialize(compareArchive)){
-				m_stateChangedFlag = (compareArchive != GetStoredStateArchive())? DCF_DIFFERENT: DCF_EQUAL;
-			}
-		}
-
+		m_stateChangedFlag = CompareWithStoredState();
 		m_isStateChangedFlagValid = true;
 	}
 
@@ -164,7 +144,54 @@ const iser::IVersionInfo* CDocumentStateComparator::GetVersionInfo() const
 }
 
 
+bool CDocumentStateComparator::SetStoredDocumentState(const iser::ISerializable& documentState)
+{
+	istd::CChangeNotifier notifier(this);
+	Q_UNUSED(notifier);
+
+	SerializeStoredState(&documentState);
+
+	m_stateChangedFlag = CompareWithStoredState();
+	m_isStateChangedFlagValid = true;
+
+	return m_hasStoredDocumentState;
+}
+
+
 // private methods
+
+bool CDocumentStateComparator::SerializeStoredState(const iser::ISerializable* serializablePtr)
+{
+	iser::CMemoryWriteArchive& storedStateArchive = GetStoredStateArchive();
+	storedStateArchive.Reset();
+
+	m_hasStoredDocumentState =
+				(serializablePtr != NULL) &&
+				const_cast<iser::ISerializable*>(serializablePtr)->Serialize(storedStateArchive);
+
+	return m_hasStoredDocumentState;
+}
+
+
+CDocumentStateComparator::DocumentChangeFlag CDocumentStateComparator::CompareWithStoredState() const
+{
+	if (!m_hasStoredDocumentState){
+		return DCF_UNKNOWN;
+	}
+
+	iser::ISerializable* serializablePtr = GetObservedObject();
+	if (serializablePtr == NULL){
+		return DCF_UNKNOWN;
+	}
+
+	iser::CMemoryWriteArchive compareArchive(m_versionInfoPtr);
+	if (!serializablePtr->Serialize(compareArchive)){
+		return DCF_UNKNOWN;
+	}
+
+	return (compareArchive != GetStoredStateArchive())? DCF_DIFFERENT: DCF_EQUAL;
+}
+
 
 iser::CMemoryWriteArchive& CDocumentStateComparator::GetStoredStateArchive() const
 {

@@ -54,7 +54,27 @@ protected:
 	*/
 	const iser::IVersionInfo* GetVersionInfo() const;
 
+	/**
+		Explicitly set the stored document state from the given object instead of the observed one.
+		It can be used e.g. to set the state of the document as it was loaded from or saved to a file.
+		If a document is observed, the change flag is set by comparing it with the new stored state,
+		otherwise it is DCF_UNKNOWN.
+		\return true if the state was stored successfully.
+	*/
+	bool SetStoredDocumentState(const iser::ISerializable& documentState);
+
 private:
+	/**
+		Serialize the given object into the stored state archive and update the stored state flag.
+	*/
+	bool SerializeStoredState(const iser::ISerializable* serializablePtr);
+
+	/**
+		Compare the observed document with the stored state.
+		\return DCF_UNKNOWN if there is no stored state, no observed document or it cannot be serialized.
+	*/
+	DocumentChangeFlag CompareWithStoredState() const;
+
 	/**
 		Get internal archive storing the document state. It will be created on demand.
 	*/
