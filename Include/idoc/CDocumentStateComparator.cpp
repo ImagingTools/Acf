@@ -4,6 +4,7 @@
 
 // ACF includes
 #include <iser/CMemoryReadArchive.h>
+#include <iser/CMemoryWriteArchive.h>
 #include <istd/CChangeNotifier.h>
 
 
@@ -12,8 +13,7 @@ namespace idoc
 
 
 CDocumentStateComparator::CDocumentStateComparator()
-:	m_hasStoredDocumentState(false),
-	m_versionInfoPtr(NULL),
+:	m_versionInfoPtr(NULL),
 	m_stateChangedFlag(DCF_UNKNOWN),
 	m_isStateChangedFlagValid(false)
 {
@@ -24,7 +24,7 @@ CDocumentStateComparator::CDocumentStateComparator()
 
 bool CDocumentStateComparator::HasStoredDocumentState() const
 {
-	return m_hasStoredDocumentState;
+	return !m_storedStateData.isEmpty();
 }
 
 
@@ -33,19 +33,20 @@ bool CDocumentStateComparator::StoreDocumentState()
 	istd::CChangeNotifier notifier(this);
 	Q_UNUSED(notifier);
 
-	SerializeStoredState(GetObservedObject());
+	iser::ISerializable* objectPtr = GetObservedObject();
+	m_storedStateData = (objectPtr != NULL)? SerializeDocument(*objectPtr): QByteArray();
 
-	m_stateChangedFlag = m_hasStoredDocumentState? DCF_EQUAL: DCF_UNKNOWN;
+	m_stateChangedFlag = HasStoredDocumentState()? DCF_EQUAL: DCF_UNKNOWN;
 	m_isStateChangedFlagValid = true;
 
-	return m_hasStoredDocumentState;
+	return HasStoredDocumentState();
 }
 
 
 bool CDocumentStateComparator::RestoreDocumentState()
 {
-	if (m_hasStoredDocumentState){
-		iser::CMemoryReadArchive restoreArchive(GetStoredStateArchive());
+	if (HasStoredDocumentState()){
+		iser::CMemoryReadArchive restoreArchive(m_storedStateData.constData(), int(m_storedStateData.size()));
 		istd::CChangeNotifier notifier(this);
 		Q_UNUSED(notifier);
 
@@ -81,10 +82,7 @@ CDocumentStateComparator::DocumentChangeFlag CDocumentStateComparator::GetDocume
 bool CDocumentStateComparator::OnModelAttached(imod::IModel* modelPtr, istd::IChangeable::ChangeSet& changeMask)
 {
 	if (BaseClass::OnModelAttached(modelPtr, changeMask)){
-		m_hasStoredDocumentState = false;
-		m_storedStateArchivePtr.Reset();
-		m_stateChangedFlag = DCF_UNKNOWN;
-		m_isStateChangedFlagValid = false;
+		ResetStoredState();
 
 		return true;
 	}
@@ -96,10 +94,7 @@ bool CDocumentStateComparator::OnModelAttached(imod::IModel* modelPtr, istd::ICh
 bool CDocumentStateComparator::OnModelDetached(imod::IModel* modelPtr)
 {
 	if (BaseClass::OnModelDetached(modelPtr)){
-		m_hasStoredDocumentState = false;
-		m_storedStateArchivePtr.Reset();
-		m_stateChangedFlag = DCF_UNKNOWN;
-		m_isStateChangedFlagValid = false;
+		ResetStoredState();
 
 		return true;
 	}
@@ -131,10 +126,7 @@ void CDocumentStateComparator::SetVersionInfo(const iser::IVersionInfo* versionI
 
 	m_versionInfoPtr = versionInfoPtr;
 
-	m_storedStateArchivePtr.Reset();
-	m_hasStoredDocumentState = false;
-	m_stateChangedFlag = DCF_UNKNOWN;
-	m_isStateChangedFlagValid = false;
+	ResetStoredState();
 }
 
 
@@ -144,38 +136,42 @@ const iser::IVersionInfo* CDocumentStateComparator::GetVersionInfo() const
 }
 
 
-bool CDocumentStateComparator::SetStoredDocumentState(const iser::ISerializable& documentState)
+bool CDocumentStateComparator::SetStoredDocumentState(const QByteArray& documentData)
 {
 	istd::CChangeNotifier notifier(this);
 	Q_UNUSED(notifier);
 
-	SerializeStoredState(&documentState);
+	m_storedStateData = documentData;
 
 	m_stateChangedFlag = CompareWithStoredState();
 	m_isStateChangedFlagValid = true;
 
-	return m_hasStoredDocumentState;
+	return HasStoredDocumentState();
+}
+
+
+const QByteArray& CDocumentStateComparator::GetStoredDocumentState() const
+{
+	return m_storedStateData;
 }
 
 
 // private methods
 
-bool CDocumentStateComparator::SerializeStoredState(const iser::ISerializable* serializablePtr)
+QByteArray CDocumentStateComparator::SerializeDocument(iser::ISerializable& document) const
 {
-	iser::CMemoryWriteArchive& storedStateArchive = GetStoredStateArchive();
-	storedStateArchive.Reset();
+	iser::CMemoryWriteArchive archive(m_versionInfoPtr);
+	if (!document.Serialize(archive)){
+		return QByteArray();
+	}
 
-	m_hasStoredDocumentState =
-				(serializablePtr != NULL) &&
-				const_cast<iser::ISerializable*>(serializablePtr)->Serialize(storedStateArchive);
-
-	return m_hasStoredDocumentState;
+	return QByteArray(static_cast<const char*>(archive.GetBuffer()), archive.GetBufferSize());
 }
 
 
 CDocumentStateComparator::DocumentChangeFlag CDocumentStateComparator::CompareWithStoredState() const
 {
-	if (!m_hasStoredDocumentState){
+	if (!HasStoredDocumentState()){
 		return DCF_UNKNOWN;
 	}
 
@@ -184,22 +180,20 @@ CDocumentStateComparator::DocumentChangeFlag CDocumentStateComparator::CompareWi
 		return DCF_UNKNOWN;
 	}
 
-	iser::CMemoryWriteArchive compareArchive(m_versionInfoPtr);
-	if (!serializablePtr->Serialize(compareArchive)){
+	const QByteArray documentData = SerializeDocument(*serializablePtr);
+	if (documentData.isEmpty()){
 		return DCF_UNKNOWN;
 	}
 
-	return (compareArchive != GetStoredStateArchive())? DCF_DIFFERENT: DCF_EQUAL;
+	return (documentData != m_storedStateData)? DCF_DIFFERENT: DCF_EQUAL;
 }
 
 
-iser::CMemoryWriteArchive& CDocumentStateComparator::GetStoredStateArchive() const
+void CDocumentStateComparator::ResetStoredState()
 {
-	if (!m_storedStateArchivePtr.IsValid()){
-		m_storedStateArchivePtr.SetPtr(new iser::CMemoryWriteArchive(m_versionInfoPtr));
-	}
-
-	return *m_storedStateArchivePtr;
+	m_storedStateData.clear();
+	m_stateChangedFlag = DCF_UNKNOWN;
+	m_isStateChangedFlagValid = false;
 }
 
 

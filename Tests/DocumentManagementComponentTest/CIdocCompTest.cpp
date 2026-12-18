@@ -381,8 +381,7 @@ void CIdocCompTest::testSetStoredDocumentStateEqual()
 	QVERIFY(document.AttachObserver(&comparator));
 	QVERIFY(!comparator.HasStoredDocumentState());
 
-	CValueDocument storedState(5);
-	QVERIFY(comparator.SetStoredDocumentState(storedState));
+	QVERIFY(comparator.SetStoredDocumentState(CreateValueDocumentData(5)));
 	QVERIFY(comparator.HasStoredDocumentState());
 	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
 
@@ -405,8 +404,7 @@ void CIdocCompTest::testSetStoredDocumentStateDifferent()
 	TestDocumentStateComparatorModel comparator;
 	QVERIFY(document.AttachObserver(&comparator));
 
-	CValueDocument storedState(7);
-	QVERIFY(comparator.SetStoredDocumentState(storedState));
+	QVERIFY(comparator.SetStoredDocumentState(CreateValueDocumentData(7)));
 	QVERIFY(comparator.HasStoredDocumentState());
 	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
 
@@ -423,8 +421,7 @@ void CIdocCompTest::testSetStoredDocumentStateWithoutObservedDocument()
 {
 	TestDocumentStateComparatorModel comparator;
 
-	CValueDocument storedState(5);
-	QVERIFY(comparator.SetStoredDocumentState(storedState));
+	QVERIFY(comparator.SetStoredDocumentState(CreateValueDocumentData(5)));
 	QVERIFY(comparator.HasStoredDocumentState());
 	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
 
@@ -433,7 +430,7 @@ void CIdocCompTest::testSetStoredDocumentStateWithoutObservedDocument()
 }
 
 
-void CIdocCompTest::testSetStoredDocumentStateSerializationFailure()
+void CIdocCompTest::testSetStoredDocumentStateInvalidData()
 {
 	ValueDocumentModel document;
 	document.SetValue(5);
@@ -441,21 +438,25 @@ void CIdocCompTest::testSetStoredDocumentStateSerializationFailure()
 	TestDocumentStateComparatorModel comparator;
 	QVERIFY(document.AttachObserver(&comparator));
 
-	CValueDocument validState(5);
-	QVERIFY(comparator.SetStoredDocumentState(validState));
+	const QByteArray validData = CreateValueDocumentData(5);
+	QVERIFY(comparator.SetStoredDocumentState(validData));
 	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
 
-	// A failing serialization of the given state invalidates the previously stored state.
-	CValueDocument failingState(5);
-	failingState.SetSerializationFailing(true);
-	QVERIFY(!comparator.SetStoredDocumentState(failingState));
+	// Empty data removes the previously stored state.
+	QVERIFY(!comparator.SetStoredDocumentState(QByteArray()));
 	QVERIFY(!comparator.HasStoredDocumentState());
 	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
 	QVERIFY(!comparator.RestoreDocumentState());
 
+	// Data that cannot be loaded into the document is stored, but the document cannot be restored from it.
+	QVERIFY(comparator.SetStoredDocumentState(QByteArray("invalid")));
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
+	QVERIFY(!comparator.RestoreDocumentState());
+	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
+
 	// A failing serialization of the observed document makes the comparison result unknown.
 	document.SetSerializationFailing(true);
-	QVERIFY(comparator.SetStoredDocumentState(validState));
+	QVERIFY(comparator.SetStoredDocumentState(validData));
 	QVERIFY(comparator.HasStoredDocumentState());
 	QCOMPARE(comparator.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_UNKNOWN);
 
@@ -476,17 +477,53 @@ void CIdocCompTest::testSetStoredDocumentStateObserverNotification()
 
 	// Observers of the comparator must see the already calculated change flag during notification.
 	stateObserver.SetExpectedDocumentChangeFlag(idoc::IDocumentStateComparator::DCF_DIFFERENT);
-	CValueDocument differentState(7);
-	QVERIFY(comparator.SetStoredDocumentState(differentState));
+	QVERIFY(comparator.SetStoredDocumentState(CreateValueDocumentData(7)));
 	QCOMPARE(stateObserver.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_DIFFERENT);
 
 	stateObserver.SetExpectedDocumentChangeFlag(idoc::IDocumentStateComparator::DCF_EQUAL);
-	CValueDocument equalState(5);
-	QVERIFY(comparator.SetStoredDocumentState(equalState));
+	QVERIFY(comparator.SetStoredDocumentState(CreateValueDocumentData(5)));
 	QCOMPARE(stateObserver.GetDocumentChangeFlag(), idoc::IDocumentStateComparator::DCF_EQUAL);
 
 	comparator.DetachObserver(&stateObserver);
 	document.DetachObserver(&comparator);
+}
+
+
+void CIdocCompTest::testGetStoredDocumentState()
+{
+	ValueDocumentModel document;
+	document.SetValue(5);
+
+	TestDocumentStateComparatorModel comparator;
+	QVERIFY(document.AttachObserver(&comparator));
+	QVERIFY(comparator.GetStoredDocumentState().isEmpty());
+
+	// The state stored from the observed document is its serialized data.
+	QVERIFY(comparator.StoreDocumentState());
+	QCOMPARE(comparator.GetStoredDocumentState(), CreateValueDocumentData(5));
+
+	// An explicitly set state is returned as it was set.
+	const QByteArray storedData = CreateValueDocumentData(7);
+	QVERIFY(comparator.SetStoredDocumentState(storedData));
+	QCOMPARE(comparator.GetStoredDocumentState(), storedData);
+
+	// Detaching the document removes the stored state.
+	document.DetachObserver(&comparator);
+	QVERIFY(comparator.GetStoredDocumentState().isEmpty());
+}
+
+
+// private static methods
+
+QByteArray CIdocCompTest::CreateValueDocumentData(int value)
+{
+	CValueDocument document(value);
+	iser::CMemoryWriteArchive archive(NULL);
+	if (!document.Serialize(archive)){
+		return QByteArray();
+	}
+
+	return QByteArray(static_cast<const char*>(archive.GetBuffer()), archive.GetBufferSize());
 }
 
 

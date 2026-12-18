@@ -9,6 +9,7 @@
 #include <istd/TDelPtr.h>
 #include <icomp/CComponentBase.h>
 #include <iser/IVersionInfo.h>
+#include <iser/CMemoryWriteArchive.h>
 #include <idoc/CDocumentStateComparator.h>
 #include <idoc/IUndoManager.h>
 

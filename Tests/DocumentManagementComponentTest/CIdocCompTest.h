@@ -50,8 +50,9 @@ private slots:
 	void testSetStoredDocumentStateEqual();
 	void testSetStoredDocumentStateDifferent();
 	void testSetStoredDocumentStateWithoutObservedDocument();
-	void testSetStoredDocumentStateSerializationFailure();
+	void testSetStoredDocumentStateInvalidData();
 	void testSetStoredDocumentStateObserverNotification();
+	void testGetStoredDocumentState();
 
 	// Tests for CSingleDocumentTemplateComp
 	void testDocumentTemplateCreation();
@@ -211,9 +212,15 @@ private:
 	{
 	public:
 		using idoc::CDocumentStateComparator::SetStoredDocumentState;
+		using idoc::CDocumentStateComparator::GetStoredDocumentState;
 	};
 
 	typedef imod::TModelWrap<CTestDocumentStateComparator> TestDocumentStateComparatorModel;
+
+	/**
+		Data of a value document as the comparator stores it: serialized to a memory archive without version information.
+	*/
+	static QByteArray CreateValueDocumentData(int value);
 
 	std::shared_ptr<CDocumentManagementComponentTest> m_testInstanceCompPtr;
 
