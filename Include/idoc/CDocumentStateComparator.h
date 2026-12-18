@@ -2,10 +2,12 @@
 #pragma once
 
 
+// Qt includes
+#include <QtCore/QByteArray>
+
 // ACF includes
-#include <istd/TDelPtr.h>
-#include <iser/CMemoryWriteArchive.h>
 #include <iser/ISerializable.h>
+#include <iser/IVersionInfo.h>
 #include <imod/TSingleModelObserverBase.h>
 #include <idoc/IDocumentStateComparator.h>
 
@@ -55,19 +57,29 @@ protected:
 	const iser::IVersionInfo* GetVersionInfo() const;
 
 	/**
-		Explicitly set the stored document state from the given object instead of the observed one.
-		It can be used e.g. to set the state of the document as it was loaded from or saved to a file.
+		Explicitly set the stored document state instead of storing the observed document.
+		It can be used e.g. to set the state of the document as it was saved before, without loading it into a document.
+		\param documentData	the document serialized to a iser::CMemoryWriteArchive, with its header and with the
+								version information returned by GetVersionInfo(), as the comparator stores it.
 		If a document is observed, the change flag is set by comparing it with the new stored state,
 		otherwise it is DCF_UNKNOWN.
-		\return true if the state was stored successfully.
+		\return true if the state was stored, i.e. the data is not empty.
 	*/
-	bool SetStoredDocumentState(const iser::ISerializable& documentState);
+	bool SetStoredDocumentState(const QByteArray& documentData);
+
+	/**
+		Get the stored document state, serialized as described in SetStoredDocumentState().
+		It can be used e.g. to keep the state without serializing the document again.
+		\return the stored state, or an empty array if there is none.
+	*/
+	const QByteArray& GetStoredDocumentState() const;
 
 private:
 	/**
-		Serialize the given object into the stored state archive and update the stored state flag.
+		Serialize the given object into a memory archive with the version information of the comparator.
+		\return the data of the archive, or an empty array if the serialization failed.
 	*/
-	bool SerializeStoredState(const iser::ISerializable* serializablePtr);
+	QByteArray SerializeDocument(iser::ISerializable& document) const;
 
 	/**
 		Compare the observed document with the stored state.
@@ -76,13 +88,12 @@ private:
 	DocumentChangeFlag CompareWithStoredState() const;
 
 	/**
-		Get internal archive storing the document state. It will be created on demand.
+		Remove the stored document state and invalidate the change flag.
 	*/
-	iser::CMemoryWriteArchive& GetStoredStateArchive() const;
+	void ResetStoredState();
 
-	bool m_hasStoredDocumentState;
 	const iser::IVersionInfo* m_versionInfoPtr;
-	mutable istd::TDelPtr<iser::CMemoryWriteArchive> m_storedStateArchivePtr;
+	QByteArray m_storedStateData;
 	mutable DocumentChangeFlag m_stateChangedFlag;
 	mutable bool m_isStateChangedFlagValid;
 };
