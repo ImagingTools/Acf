@@ -34,6 +34,10 @@ namespace icomp
 	components): it waits as before, and the circle is reported. A thread that is already inside the lock above
 	a suspended owner can check it with \c IsCreatedBySuspendedOwner().
 
+	Only a thread that waits for a named subcomponent can be let in. A thread that waits without a subcomponent ID
+	is never let in, and nobody enters a lock while its owner or a suspended owner below it is in a \c CExclusiveScope
+	(changing the context of the composite, tearing it down).
+
 	The suspended owner does not continue before every thread that entered the lock above it has left it, even if the lock
 	it waits for becomes free in the meantime or its \c TryLockFor() times out: the thread stays inside \c Lock() or
 	\c TryLockFor() until then.
@@ -65,6 +69,21 @@ public:
 	};
 
 	/**
+		Marks the scope of the owner as exclusive: while it lasts, no other thread enters the lock above the owner,
+		even if the owner waits for a lock held by that thread. Used for the operations that change the composite as
+		a whole (context changes, teardown), which must not interleave with the work of another thread.
+	*/
+	class CExclusiveScope
+	{
+	public:
+		explicit CExclusiveScope(CCompositeLock& lock);
+		~CExclusiveScope();
+
+	private:
+		CCompositeLock& m_lock;
+	};
+
+	/**
 		Marks a subcomponent as being created by the owner of the lock for the scope.
 	*/
 	class CCreationScope
@@ -83,6 +102,8 @@ public:
 
 	/**
 		Waits until the thread owns the lock. The owner can call it again, each call needs its own \c Unlock().
+		\param	wantedId	ID of the subcomponent the thread needs from the composite. With an empty ID the thread is
+							never let in above a suspended owner.
 	*/
 	void Lock(const QByteArray& wantedId = QByteArray());
 
@@ -121,6 +142,7 @@ private:
 	{
 		Qt::HANDLE owner = nullptr;
 		int depth = 0;
+		int exclusiveDepth = 0;
 		QList<QByteArray> creating;
 		bool isHandover = false;
 	};
@@ -142,6 +164,12 @@ private:
 
 	static Registry& GetRegistry();
 
+	/**
+		The registry of the process. It is published by an atomic pointer that is initialized at compile time,
+		because the thread-safe initialization of the local statics is turned off for MSVC (/Zc:threadSafeInit-).
+	*/
+	static std::atomic<Registry*> s_registryPtr;
+
 	bool TryLockFast(Qt::HANDLE threadId);
 	bool LockInternal(const QByteArray& wantedId, int timeoutMs);
 
@@ -150,6 +178,12 @@ private:
 		The registry mutex is locked by the caller and the owners do not run.
 	*/
 	bool IsCreating(const QByteArray& componentId) const;
+
+	/**
+		Checks whether the current or a suspended owner is in a \c CExclusiveScope.
+		The registry mutex is locked by the caller and the owners do not run.
+	*/
+	bool IsExclusive() const;
 
 	/**
 		Looks for a circle of the waiting threads that contains the given thread, and lets one of them in.
@@ -176,6 +210,8 @@ private:
 
 	void BeginCreation(const QByteArray& componentId);
 	void EndCreation();
+	void BeginExclusive();
+	void EndExclusive();
 
 private:
 	/**
@@ -192,6 +228,11 @@ private:
 	// State of the current owner. It is changed by the owner, or under the registry mutex while the owner waits.
 
 	int m_depth = 0;
+
+	/**
+		Number of the nested \c CExclusiveScope of the current owner.
+	*/
+	int m_exclusiveDepth = 0;
 
 	/**
 		Subcomponents the current owner is creating, the last one is the innermost.

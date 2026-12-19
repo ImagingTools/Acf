@@ -23,8 +23,19 @@ namespace icomp
 struct CCompositeLock::Registry
 {
 	Registry()
-		:isHandoverEnabled((qEnvironmentVariableIsSet("ACF_COMPOSITE_LOCK_HANDOVER") && (qEnvironmentVariableIntValue("ACF_COMPOSITE_LOCK_HANDOVER") == 0)) ? 0 : 1)
+		:isHandoverEnabled(IsHandoverDisabledByEnvironment() ? 0 : 1)
 	{
+	}
+
+	/**
+		Only a value that is a valid integer 0 turns the hand-over off.
+	*/
+	static bool IsHandoverDisabledByEnvironment()
+	{
+		bool isValid = false;
+		const int value = qEnvironmentVariableIntValue("ACF_COMPOSITE_LOCK_HANDOVER", &isValid);
+
+		return isValid && (value == 0);
 	}
 
 	QMutex mutex;
@@ -61,6 +72,21 @@ CCompositeLock::CLocker::CLocker(CCompositeLock& lock, const QByteArray& wantedI
 CCompositeLock::CLocker::~CLocker()
 {
 	m_lock.Unlock();
+}
+
+
+// public methods of the embedded class CExclusiveScope
+
+CCompositeLock::CExclusiveScope::CExclusiveScope(CCompositeLock& lock)
+	:m_lock(lock)
+{
+	m_lock.BeginExclusive();
+}
+
+
+CCompositeLock::CExclusiveScope::~CExclusiveScope()
+{
+	m_lock.EndExclusive();
 }
 
 
@@ -109,6 +135,7 @@ void CCompositeLock::Unlock()
 	}
 
 	Q_ASSERT(m_creating.isEmpty());
+	Q_ASSERT(m_exclusiveDepth == 0);
 
 	if (!m_isHandover){
 		// Sequentially consistent with the increment of m_waitingCount in LockInternal():
@@ -134,6 +161,7 @@ void CCompositeLock::Unlock()
 	Frame frame = m_suspended.takeLast();
 
 	m_depth = frame.depth;
+	m_exclusiveDepth = frame.exclusiveDepth;
 	m_creating = std::move(frame.creating);
 	m_isHandover = frame.isHandover;
 	m_owner.store(frame.owner);
@@ -187,10 +215,23 @@ void CCompositeLock::SetHandoverEnabled(bool isEnabled)
 
 // private methods
 
+std::atomic<CCompositeLock::Registry*> CCompositeLock::s_registryPtr{nullptr};
+
+
 CCompositeLock::Registry& CCompositeLock::GetRegistry()
 {
-	// It is never destroyed: a composite can be destroyed after the static objects of the process
-	static Registry* registryPtr = new Registry;
+	Registry* registryPtr = s_registryPtr.load(std::memory_order_acquire);
+	if (registryPtr == nullptr){
+		// Several threads can get here at the same time, only the first published registry is used.
+		// It is never destroyed: a composite can be destroyed after the static objects of the process.
+		Registry* newRegistryPtr = new Registry;
+		if (s_registryPtr.compare_exchange_strong(registryPtr, newRegistryPtr, std::memory_order_acq_rel, std::memory_order_acquire)){
+			registryPtr = newRegistryPtr;
+		}
+		else{
+			delete newRegistryPtr;
+		}
+	}
 
 	return *registryPtr;
 }
@@ -207,7 +248,7 @@ bool CCompositeLock::TryLockFast(Qt::HANDLE threadId)
 
 	Qt::HANDLE expectedOwner = nullptr;
 	if (m_owner.compare_exchange_strong(expectedOwner, threadId)){
-		Q_ASSERT(m_depth == 0 && m_creating.isEmpty() && !m_isHandover);
+		Q_ASSERT(m_depth == 0 && m_exclusiveDepth == 0 && m_creating.isEmpty() && !m_isHandover);
 
 		m_depth = 1;
 
@@ -227,14 +268,27 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 
 	QList<QByteArray> messages;
 
-	// Writes the messages without the registry mutex, the message handler can use the composites
-	auto writeMessages = [&locker, &messages](){
+	WaitInfo info;
+	info.lockPtr = this;
+	info.wantedId = wantedId;
+
+	// A message handler that uses a composite can call this method while the outer call of the thread writes messages.
+	// The wait of the outer call is restored at the end.
+	WaitInfo* outerInfoPtr = registry.waiting.take(threadId);
+
+	registry.waiting.insert(threadId, &info);
+
+	// Writes the messages without the registry mutex, the message handler can use the composites.
+	// Meanwhile the thread runs code, so it is not a waiting thread: no circle goes through it and it is not let in anywhere.
+	auto writeMessages = [&locker, &messages, &registry, &info, threadId](){
 		if (messages.isEmpty()){
 			return false;
 		}
 
 		QList<QByteArray> pendingMessages;
 		pendingMessages.swap(messages);
+
+		registry.waiting.remove(threadId);
 
 		locker.unlock();
 
@@ -244,13 +298,10 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 
 		locker.relock();
 
+		registry.waiting.insert(threadId, &info);
+
 		return true;
 	};
-
-	WaitInfo info;
-	info.lockPtr = this;
-	info.wantedId = wantedId;
-	registry.waiting.insert(threadId, &info);
 
 	m_waitingCount.fetch_add(1);
 
@@ -307,6 +358,9 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 	Q_ASSERT(messages.isEmpty());
 
 	registry.waiting.remove(threadId);
+	if (outerInfoPtr != nullptr){
+		registry.waiting.insert(threadId, outerInfoPtr);
+	}
 
 	const QByteArray handoverMessage = info.handoverMessage;
 
@@ -332,6 +386,22 @@ bool CCompositeLock::IsCreating(const QByteArray& componentId) const
 
 	for (const Frame& frame : m_suspended){
 		if (frame.creating.contains(componentId)){
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
+bool CCompositeLock::IsExclusive() const
+{
+	if (m_exclusiveDepth > 0){
+		return true;
+	}
+
+	for (const Frame& frame : m_suspended){
+		if (frame.exclusiveDepth > 0){
 			return true;
 		}
 	}
@@ -420,14 +490,20 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 			continue;
 		}
 
+		// Only the access to a named subcomponent can be done above a suspended owner
+		if (info.wantedId.isEmpty()){
+			continue;
+		}
+
 		CCompositeLock& lock = *info.lockPtr;
 		const Qt::HANDLE ownerId = lock.m_owner.load();
 		if (ownerId == nullptr){
 			continue;
 		}
 
-		// The component that is being created by a suspended owner must not be given out before it is finished
-		if (lock.IsCreating(info.wantedId)){
+		// The component that is being created by a suspended owner must not be given out before it is finished,
+		// and nobody enters while an owner changes the composite as a whole
+		if (lock.IsCreating(info.wantedId) || lock.IsExclusive()){
 			continue;
 		}
 
@@ -441,20 +517,21 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 			suspendedIds += suspendedIds.isEmpty() ? id : (", " + id);
 		}
 
-		const QByteArray wantedText = info.wantedId.isEmpty() ? QByteArray("a component") : ("'" + info.wantedId + "'");
-		info.handoverMessage = "Components creation: the thread that needs " + wantedText + " enters a composite whose owner "
+		info.handoverMessage = "Components creation: the thread that needs '" + info.wantedId + "' enters a composite whose owner "
 					"waits for a lock held by this thread, the components being created by the owner: " + suspendedIds;
 
 		// The owner is suspended, it waits in LockInternal() and does not touch its state
 		Frame frame;
 		frame.owner = ownerId;
 		frame.depth = lock.m_depth;
+		frame.exclusiveDepth = lock.m_exclusiveDepth;
 		frame.creating = std::move(lock.m_creating);
 		frame.isHandover = lock.m_isHandover;
 		lock.m_suspended.append(std::move(frame));
 
 		lock.m_creating.clear();
 		lock.m_depth = 1;
+		lock.m_exclusiveDepth = 0;
 		lock.m_isHandover = true;
 		lock.m_owner.store(candidateId);
 
@@ -470,7 +547,7 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 	}
 
 	// No thread of the circle can be let in: each of them needs a component being created by the thread it waits for,
-	// or is a suspended owner itself
+	// waits for an owner that changes the composite as a whole, or is a suspended owner itself
 	for (Qt::HANDLE circleId : std::as_const(circle)){
 		if (registry.waiting.value(circleId)->isReported){
 			return;
@@ -484,7 +561,8 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 		if (info.lockPtr != nullptr){
 			const QByteArray wantedText = info.wantedId.isEmpty() ? QByteArray("a component") : ("'" + info.wantedId + "'");
 			messages.append("Components creation: the components wait for each other (circular dependency), the thread needs " + wantedText +
-						" of a composite, which cannot be given out before a thread that waits for this thread continues");
+						" of a composite, which cannot be given out before a thread that waits for this thread continues "
+						"(or the composite is being changed as a whole)");
 		}
 	}
 }
@@ -506,6 +584,24 @@ void CCompositeLock::EndCreation()
 	Q_ASSERT(!m_creating.isEmpty());
 
 	m_creating.removeLast();
+}
+
+
+void CCompositeLock::BeginExclusive()
+{
+	// The same rules as for the list of the created subcomponents
+	Q_ASSERT(m_owner.load(std::memory_order_relaxed) == QThread::currentThreadId());
+
+	++m_exclusiveDepth;
+}
+
+
+void CCompositeLock::EndExclusive()
+{
+	Q_ASSERT(m_owner.load(std::memory_order_relaxed) == QThread::currentThreadId());
+	Q_ASSERT(m_exclusiveDepth > 0);
+
+	--m_exclusiveDepth;
 }
 
 

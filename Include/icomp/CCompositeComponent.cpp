@@ -32,6 +32,9 @@ CCompositeComponent::~CCompositeComponent()
 {
 	CCompositeLock::CLocker lock(m_lock);
 
+	// Nobody may enter the composite above this thread while it is torn down
+	CCompositeLock::CExclusiveScope exclusiveScope(m_lock);
+
 	if (m_isParentOwner && (m_parentPtr != nullptr)){
 		const_cast<ICompositeComponent*>(m_parentPtr)->OnSubcomponentDeleted(this);
 	}
@@ -44,6 +47,8 @@ CCompositeComponent::~CCompositeComponent()
 
 bool CCompositeComponent::EnsureAutoInitComponentsCreated() const
 {
+	// Without a subcomponent ID: a thread that waits here is never let in above a suspended owner,
+	// which could still be creating the auto-instances
 	CCompositeLock::CLocker writeLock(m_lock);
 
 	bool retVal = false;
@@ -146,7 +151,7 @@ IComponentSharedPtr CCompositeComponent::GetSubcomponent(const QByteArray& compo
 
 IComponentContextSharedPtr CCompositeComponent::GetSubcomponentContext(const QByteArray& componentId) const
 {
-	CCompositeLock::CLocker lock(m_lock);
+	CCompositeLock::CLocker lock(m_lock, componentId);
 
 	if (m_contextPtr != nullptr){
 		ComponentInfo& componentInfo = m_componentMap[componentId];
@@ -172,7 +177,7 @@ IComponentContextSharedPtr CCompositeComponent::GetSubcomponentContext(const QBy
 
 IComponentUniquePtr CCompositeComponent::CreateSubcomponent(const QByteArray& componentId) const
 {
-	CCompositeLock::CLocker lock(m_lock);
+	CCompositeLock::CLocker lock(m_lock, componentId);
 
 	if (m_contextPtr != nullptr){
 		ComponentInfo& componentInfo = m_componentMap[componentId];
@@ -194,6 +199,7 @@ void CCompositeComponent::OnSubcomponentDeleted(const IComponent* subcomponentPt
 	Q_ASSERT(subcomponentPtr != NULL);
 
 	CCompositeLock::CLocker lock(m_lock);
+	CCompositeLock::CExclusiveScope exclusiveScope(m_lock);
 
 	for (		ComponentMap::iterator iter = m_componentMap.begin();
 				iter != m_componentMap.end();
@@ -323,6 +329,9 @@ void CCompositeComponent::SetComponentContext(
 			bool isParentOwner)
 {
 	CCompositeLock::CLocker lock(m_lock);
+
+	// The context changes for the composite as a whole, the subcomponents can be deinitialized
+	CCompositeLock::CExclusiveScope exclusiveScope(m_lock);
 
 	const icomp::ICompositeComponent* compositeParentPtr = dynamic_cast<const icomp::ICompositeComponent*>(parentPtr);
 
