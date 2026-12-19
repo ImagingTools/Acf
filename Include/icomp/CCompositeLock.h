@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later OR GPL-2.0-or-later OR GPL-3.0-or-later OR LicenseRef-ACF-Commercial
+#pragma once
+
+
+// STL includes
+#include <atomic>
+
+// Qt includes
+#include <QtCore/QByteArray>
+#include <QtCore/QList>
+#include <QtCore/QSet>
+#include <QtCore/QWaitCondition>
+#include <QtCore/QThread>
+
+
+namespace icomp
+{
+
+
+/**
+	Recursive lock of a composite component that serializes the creation of its subcomponents.
+
+	A composite holds the lock while it creates a subcomponent, and the creation runs the code of the component
+	(\c OnComponentCreated), which can need subcomponents of other composites. With plain recursive mutexes two threads
+	that create components at the same time can wait for the locks of each other forever: one holds the lock of the
+	composite A and needs B, the other holds B and needs A.
+
+	Such a wait never ends, so this lock changes the behavior only there. Like a recursive mutex it lets one thread
+	at a time into a composite. When the threads wait in a closed circle for the locks, and the component that one of
+	them needs is not being created by the thread that it waits for, the thread enters the lock above the suspended owner,
+	creates what it needs, leaves, and the owner continues. This is the order in which a single thread would create the
+	same components by recursion.
+	The thread never gets a component that is being created by the suspended owner (a real circular dependency of the
+	components): it waits as before, and the circle is reported. A thread that is already inside the lock above
+	a suspended owner can check it with \c IsCreatedBySuspendedOwner().
+
+	The suspended owner does not continue before every thread that entered the lock above it has left it, even if the lock
+	it waits for becomes free in the meantime or its \c TryLockFor() times out: the thread stays inside \c Lock() or
+	\c TryLockFor() until then.
+
+	Setting the environment variable \c ACF_COMPOSITE_LOCK_HANDOVER to \c 0 turns the hand-over off.
+
+	A free lock and a lock owned by the calling thread are taken without any mutex. Only a thread that has to wait uses
+	the registry mutex, which keeps the state of the waiting threads of the process. It is never held while the code
+	of a component runs, and the messages are written after it is released.
+*/
+class CCompositeLock
+{
+public:
+	/**
+		Takes the lock for the scope.
+	*/
+	class CLocker
+	{
+	public:
+		/**
+			\param	wantedId	ID of the subcomponent the thread is going to get from the composite, if any.
+								It decides whether the thread may enter the lock of a suspended owner.
+		*/
+		explicit CLocker(CCompositeLock& lock, const QByteArray& wantedId = QByteArray());
+		~CLocker();
+
+	private:
+		CCompositeLock& m_lock;
+	};
+
+	/**
+		Marks a subcomponent as being created by the owner of the lock for the scope.
+	*/
+	class CCreationScope
+	{
+	public:
+		CCreationScope(CCompositeLock& lock, const QByteArray& componentId);
+		~CCreationScope();
+
+	private:
+		CCompositeLock& m_lock;
+	};
+
+	CCompositeLock() = default;
+	CCompositeLock(const CCompositeLock&) = delete;
+	CCompositeLock& operator=(const CCompositeLock&) = delete;
+
+	/**
+		Waits until the thread owns the lock. The owner can call it again, each call needs its own \c Unlock().
+	*/
+	void Lock(const QByteArray& wantedId = QByteArray());
+
+	/**
+		Do the same as \c Lock(), but gives up after the given time.
+		A thread that is the suspended owner of a lock can stay longer, until the threads that entered that lock above it
+		have left it.
+		\return	true, if the thread owns the lock.
+	*/
+	bool TryLockFor(int timeoutMs, const QByteArray& wantedId = QByteArray());
+
+	void Unlock();
+
+	/**
+		Checks whether the given subcomponent is being created by a suspended owner of the lock.
+		Only the owner of the lock may call it. Such a subcomponent must not be used: its creation can finish only after
+		the calling thread leaves the lock.
+	*/
+	bool IsCreatedBySuspendedOwner(const QByteArray& componentId) const;
+
+	/**
+		Number of the hand-overs since the start of the process.
+	*/
+	static int GetHandoverCount();
+
+	/**
+		Turns the hand-over on or off for the process. It is on by default, \c ACF_COMPOSITE_LOCK_HANDOVER=0 turns it off.
+	*/
+	static void SetHandoverEnabled(bool isEnabled);
+
+private:
+	/**
+		Saved state of an owner that is suspended by a thread entering the lock above it.
+	*/
+	struct Frame
+	{
+		Qt::HANDLE owner = nullptr;
+		int depth = 0;
+		QList<QByteArray> creating;
+		bool isHandover = false;
+	};
+
+	struct WaitInfo
+	{
+		/**
+			The lock the thread waits to enter. It is null, if the thread owns the lock it needed, but waits until it stops
+			being a suspended owner.
+		*/
+		CCompositeLock* lockPtr = nullptr;
+		QByteArray wantedId;
+		bool isGranted = false;
+		bool isReported = false;
+		QByteArray handoverMessage;
+	};
+
+	struct Registry;
+
+	static Registry& GetRegistry();
+
+	bool TryLockFast(Qt::HANDLE threadId);
+	bool LockInternal(const QByteArray& wantedId, int timeoutMs);
+
+	/**
+		Checks whether the current or a suspended owner is creating the given subcomponent.
+		The registry mutex is locked by the caller and the owners do not run.
+	*/
+	bool IsCreating(const QByteArray& componentId) const;
+
+	/**
+		Looks for a circle of the waiting threads that contains the given thread, and lets one of them in.
+		The messages to be written after the registry mutex is released are added to \c messages.
+		The registry mutex is locked by the caller.
+	*/
+	static void ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QList<QByteArray>& messages);
+
+	/**
+		Threads that must leave a lock before the given waiting thread can continue: the owner of the lock it waits for,
+		and the threads that entered the locks above it, where it is a suspended owner.
+	*/
+	static QList<Qt::HANDLE> GetBlockers(const Registry& registry, Qt::HANDLE threadId, const WaitInfo& info);
+
+	/**
+		Depth-first search for a path of the waiting threads from \c threadId back to \c startId.
+	*/
+	static bool FindCircle(
+				const Registry& registry,
+				Qt::HANDLE startId,
+				Qt::HANDLE threadId,
+				QList<Qt::HANDLE>& path,
+				QSet<Qt::HANDLE>& visited);
+
+	void BeginCreation(const QByteArray& componentId);
+	void EndCreation();
+
+private:
+	/**
+		Thread that runs in the lock: the owner, or the thread that entered it last above the suspended owners.
+		Null if the lock is free.
+	*/
+	std::atomic<Qt::HANDLE> m_owner{nullptr};
+
+	/**
+		Number of the threads that wait in \c LockInternal() for this lock.
+	*/
+	std::atomic<int> m_waitingCount{0};
+
+	// State of the current owner. It is changed by the owner, or under the registry mutex while the owner waits.
+
+	int m_depth = 0;
+
+	/**
+		Subcomponents the current owner is creating, the last one is the innermost.
+	*/
+	QList<QByteArray> m_creating;
+
+	/**
+		True, if the current owner entered the lock above a suspended owner.
+	*/
+	bool m_isHandover = false;
+
+	/**
+		Suspended owners, the last one is the one directly below the current owner. Guarded by the registry mutex.
+	*/
+	QList<Frame> m_suspended;
+
+	QWaitCondition m_condition;
+};
+
+
+} // namespace icomp
+
+

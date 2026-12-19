@@ -24,16 +24,13 @@ CCompositeComponent::CCompositeComponent(bool manualAutoInit)
 	m_isParentOwner(false),
 	m_manualAutoInit(manualAutoInit),
 	m_autoInitialized(false)
-#if QT_VERSION < 0x060000
-	,m_mutex(QMutex::Recursive)
-#endif
 {
 }
 
 
 CCompositeComponent::~CCompositeComponent()
 {
-	QMutexLocker lock(&m_mutex);
+	CCompositeLock::CLocker lock(m_lock);
 
 	if (m_isParentOwner && (m_parentPtr != nullptr)){
 		const_cast<ICompositeComponent*>(m_parentPtr)->OnSubcomponentDeleted(this);
@@ -47,7 +44,7 @@ CCompositeComponent::~CCompositeComponent()
 
 bool CCompositeComponent::EnsureAutoInitComponentsCreated() const
 {
-	QMutexLocker writeLock(&m_mutex);
+	CCompositeLock::CLocker writeLock(m_lock);
 
 	bool retVal = false;
 
@@ -97,7 +94,16 @@ bool CCompositeComponent::EnsureAutoInitComponentsCreated() const
 
 IComponentSharedPtr CCompositeComponent::GetSubcomponent(const QByteArray& componentId) const
 {
-	QMutexLocker lock(&m_mutex);
+	CCompositeLock::CLocker lock(m_lock, componentId);
+
+	// This thread entered the composite above a suspended owner that is creating the component.
+	// The component is not finished (or not even constructed), and its creation can finish only after this thread leaves.
+	if (m_lock.IsCreatedBySuspendedOwner(componentId)){
+		qCritical(	"Components creation: subcomponent %s is being created by a thread that waits for this thread, it cannot be accessed (circular dependency)",
+					componentId.constData());
+
+		return IComponentSharedPtr();
+	}
 
 	if (m_contextPtr != nullptr){
 		ComponentMap::ConstIterator iter = m_componentMap.constFind(componentId);
@@ -140,7 +146,7 @@ IComponentSharedPtr CCompositeComponent::GetSubcomponent(const QByteArray& compo
 
 IComponentContextSharedPtr CCompositeComponent::GetSubcomponentContext(const QByteArray& componentId) const
 {
-	QMutexLocker lock(&m_mutex);
+	CCompositeLock::CLocker lock(m_lock);
 
 	if (m_contextPtr != nullptr){
 		ComponentInfo& componentInfo = m_componentMap[componentId];
@@ -166,7 +172,7 @@ IComponentContextSharedPtr CCompositeComponent::GetSubcomponentContext(const QBy
 
 IComponentUniquePtr CCompositeComponent::CreateSubcomponent(const QByteArray& componentId) const
 {
-	QMutexLocker lock(&m_mutex);
+	CCompositeLock::CLocker lock(m_lock);
 
 	if (m_contextPtr != nullptr){
 		ComponentInfo& componentInfo = m_componentMap[componentId];
@@ -187,7 +193,7 @@ void CCompositeComponent::OnSubcomponentDeleted(const IComponent* subcomponentPt
 {
 	Q_ASSERT(subcomponentPtr != NULL);
 
-	QMutexLocker lock(&m_mutex);
+	CCompositeLock::CLocker lock(m_lock);
 
 	for (		ComponentMap::iterator iter = m_componentMap.begin();
 				iter != m_componentMap.end();
@@ -316,7 +322,7 @@ void CCompositeComponent::SetComponentContext(
 			const icomp::IComponent* parentPtr,
 			bool isParentOwner)
 {
-	QMutexLocker lock(&m_mutex);
+	CCompositeLock::CLocker lock(m_lock);
 
 	const icomp::ICompositeComponent* compositeParentPtr = dynamic_cast<const icomp::ICompositeComponent*>(parentPtr);
 
@@ -472,6 +478,9 @@ bool CCompositeComponent::InitializeSubcomponentInfo(
 			ComponentInfo& componentInfo,
 			bool isOwned) const
 {
+	// The lock is held by the caller
+	CCompositeLock::CCreationScope creationScope(m_lock, componentId);
+
 	IComponentContextSharedPtr myContextPtr = GetComponentContext();
 	if (myContextPtr == nullptr) {
 		qCritical("No context defined");
