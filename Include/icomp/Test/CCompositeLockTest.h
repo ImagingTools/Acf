@@ -18,6 +18,7 @@ class CCompositeLockTest: public QObject
 private Q_SLOTS:
 	void cleanup();
 
+	void testRegistry_ConcurrentFirstUseSharesOneRegistry();
 	void testLock_IsRecursive();
 	void testLock_ExcludesThreads();
 	void testLock_TimesOutWhileAnotherThreadOwnsIt();
@@ -34,6 +35,8 @@ private Q_SLOTS:
 	void testTimeout_SuspendedOwnerWaitsUntilTheEnteredThreadLeaves();
 	void testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATimeout();
 	void testFastPath_ManyThreadsWithOwnLocks();
+	void testExclusive_OwnerInExclusiveScopeIsNotEntered();
+	void testExclusive_ThreadWithoutComponentIdIsNotLetIn();
 
 private:
 	/**
