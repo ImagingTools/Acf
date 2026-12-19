@@ -96,6 +96,15 @@ IComponentSharedPtr CCompositeComponent::GetSubcomponent(const QByteArray& compo
 {
 	CCompositeLock::CLocker lock(m_lock, componentId);
 
+	// This thread entered the composite above a suspended owner that is creating the component.
+	// The component is not finished (or not even constructed), and its creation can finish only after this thread leaves.
+	if (m_lock.IsCreatedBySuspendedOwner(componentId)){
+		qCritical(	"Components creation: subcomponent %s is being created by a thread that waits for this thread, it cannot be accessed (circular dependency)",
+					componentId.constData());
+
+		return IComponentSharedPtr();
+	}
+
 	if (m_contextPtr != nullptr){
 		ComponentMap::ConstIterator iter = m_componentMap.constFind(componentId);
 		if (iter == m_componentMap.constEnd()){

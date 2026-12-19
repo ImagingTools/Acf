@@ -29,6 +29,11 @@ private Q_SLOTS:
 	void testCircle_DisabledHandoverKeepsTheWait();
 	void testCircle_EnteredThreadFinishesBeforeTheOwnerContinues();
 	void testNoCircle_ManyThreadsNeverHandOver();
+	void testNested_ComponentOfTheSuspendedOwnerIsNotGivenOut();
+	void testMessages_AreWrittenWithoutTheRegistryMutex();
+	void testTimeout_SuspendedOwnerWaitsUntilTheEnteredThreadLeaves();
+	void testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATimeout();
+	void testFastPath_ManyThreadsWithOwnLocks();
 
 private:
 	/**

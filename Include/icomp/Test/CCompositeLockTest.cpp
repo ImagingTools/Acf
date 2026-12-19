@@ -424,6 +424,359 @@ void CCompositeLockTest::testNoCircle_ManyThreadsNeverHandOver()
 }
 
 
+void CCompositeLockTest::testNested_ComponentOfTheSuspendedOwnerIsNotGivenOut()
+{
+	// The first thread owns X and creates 'E' in it, the second one owns Y and creates 'C' in it.
+	// The second thread enters X above the suspended first one to get 'D', and then needs 'E' too.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	std::atomic<bool> isEnteredAboveOwner(false);
+	std::atomic<bool> isOwnComponentFree(true);
+	std::atomic<bool> isOwnerComponentBusy(false);
+	std::atomic<bool> isComponentOfOwnerFree(false);
+
+	std::thread first([&](){
+		lockX.Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(lockX, "E");
+
+			// The owner itself may use what it is creating (recursion of one thread)
+			isComponentOfOwnerFree = !lockX.IsCreatedBySuspendedOwner("E");
+
+			firstOwns.release();
+			secondOwns.acquire();
+
+			lockY.Lock("C");
+			lockY.Unlock();
+		}
+
+		lockX.Unlock();
+	});
+
+	std::thread second([&](){
+		lockY.Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(lockY, "C");
+
+			secondOwns.release();
+			firstOwns.acquire();
+
+			// Let the first thread wait for Y before
+			QThread::msleep(100);
+
+			lockX.Lock("D");
+			isEnteredAboveOwner = true;
+
+			isOwnComponentFree = !lockX.IsCreatedBySuspendedOwner("D");
+
+			lockX.Lock("E");
+			isOwnerComponentBusy = lockX.IsCreatedBySuspendedOwner("E");
+			lockX.Unlock();
+
+			lockX.Unlock();
+		}
+
+		lockY.Unlock();
+	});
+
+	first.join();
+	second.join();
+
+	QVERIFY(isComponentOfOwnerFree);
+	QVERIFY(isEnteredAboveOwner);
+	QVERIFY(isOwnComponentFree);
+	QVERIFY(isOwnerComponentBusy);
+}
+
+
+namespace
+{
+
+
+std::atomic<int> s_criticalCount(0);
+icomp::CCompositeLock* s_loggerLockPtr = nullptr;
+
+
+void LockingMessageHandler(QtMsgType type, const QMessageLogContext& /*context*/, const QString& /*message*/)
+{
+	if (type == QtCriticalMsg){
+		++s_criticalCount;
+	}
+
+	// As a log consumer that lives in a composite
+	s_loggerLockPtr->Lock();
+	s_loggerLockPtr->Unlock();
+}
+
+
+} // namespace
+
+
+void CCompositeLockTest::testMessages_AreWrittenWithoutTheRegistryMutex()
+{
+	icomp::CCompositeLock loggerLock;
+	s_loggerLockPtr = &loggerLock;
+	s_criticalCount = 0;
+
+	// A real circular dependency: the first thread needs 'C' that the second one creates and vice versa
+	auto lockX = std::make_shared<icomp::CCompositeLock>();
+	auto lockY = std::make_shared<icomp::CCompositeLock>();
+	auto firstOwns = std::make_shared<QSemaphore>();
+	auto secondOwns = std::make_shared<QSemaphore>();
+	auto finished = std::make_shared<QSemaphore>();
+
+	QtMessageHandler previousHandler = qInstallMessageHandler(LockingMessageHandler);
+
+	std::thread first([=](){
+		lockX->Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(*lockX, "E");
+
+			firstOwns->release();
+			secondOwns->acquire();
+
+			if (lockY->TryLockFor(s_shortTimeoutMs, "C")){
+				lockY->Unlock();
+			}
+		}
+
+		lockX->Unlock();
+
+		finished->release();
+	});
+
+	std::thread second([=](){
+		lockY->Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(*lockY, "C");
+
+			secondOwns->release();
+			firstOwns->acquire();
+
+			if (lockX->TryLockFor(s_shortTimeoutMs, "E")){
+				lockX->Unlock();
+			}
+		}
+
+		lockY->Unlock();
+
+		finished->release();
+	});
+
+	// A message handler called under the registry mutex would never return
+	const bool isFinished = finished->tryAcquire(2, s_longTimeoutMs);
+
+	qInstallMessageHandler(previousHandler);
+
+	if (!isFinished){
+		first.detach();
+		second.detach();
+
+		QFAIL("The message handler could not take a composite lock");
+	}
+
+	first.join();
+	second.join();
+
+	QVERIFY(s_criticalCount.load() > 0);
+}
+
+
+void CCompositeLockTest::testTimeout_SuspendedOwnerWaitsUntilTheEnteredThreadLeaves()
+{
+	// The first thread owns X and waits for Y with a timeout, the second one owns Y and enters X above the first one.
+	// The wait of the first one times out while the second one is still in X.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	std::atomic<bool> isSecondInX(false);
+	std::atomic<bool> wasSecondInXWhenFirstContinued(true);
+	std::atomic<bool> isFirstLockTaken(true);
+	QElapsedTimer timer;
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	std::thread first([&](){
+		lockX.Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(lockX, "E");
+
+			firstOwns.release();
+			secondOwns.acquire();
+
+			isFirstLockTaken = lockY.TryLockFor(200, "C");
+			if (isFirstLockTaken){
+				lockY.Unlock();
+			}
+
+			wasSecondInXWhenFirstContinued = isSecondInX.load();
+		}
+
+		lockX.Unlock();
+	});
+
+	std::thread second([&](){
+		lockY.Lock();
+
+		secondOwns.release();
+		firstOwns.acquire();
+
+		// Let the first thread wait for Y before
+		QThread::msleep(50);
+
+		lockX.Lock("D");
+		isSecondInX = true;
+
+		QThread::msleep(600);
+
+		isSecondInX = false;
+		lockX.Unlock();
+
+		lockY.Unlock();
+	});
+
+	first.join();
+	second.join();
+
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QVERIFY(!isFirstLockTaken);
+	QVERIFY(!wasSecondInXWhenFirstContinued);
+}
+
+
+void CCompositeLockTest::testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATimeout()
+{
+	// The circle of three threads: the first one owns L and waits for M, the second one owns M and waits for K
+	// with a timeout, the third one owns K and enters L above the first one. When the wait of the second thread times out,
+	// it releases M, but the first thread must not continue in L before the third one leaves L.
+	icomp::CCompositeLock lockL;
+	icomp::CCompositeLock lockM;
+	icomp::CCompositeLock lockK;
+	QSemaphore owns;
+	QSemaphore go;
+	QString order;
+	QMutex orderMutex;
+
+	auto addEvent = [&order, &orderMutex](const QString& event){
+		QMutexLocker locker(&orderMutex);
+		order += event + QStringLiteral(" ");
+	};
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	std::thread first([&](){
+		lockL.Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(lockL, "E");
+
+			owns.release();
+			go.acquire();
+
+			lockM.Lock("m");
+			addEvent(QStringLiteral("first-continues"));
+			lockM.Unlock();
+		}
+
+		lockL.Unlock();
+	});
+
+	std::thread second([&](){
+		lockM.Lock();
+
+		owns.release();
+		go.acquire();
+
+		QThread::msleep(50);
+
+		if (lockK.TryLockFor(300, "k")){
+			lockK.Unlock();
+		}
+
+		addEvent(QStringLiteral("second-releases-M"));
+		lockM.Unlock();
+	});
+
+	std::thread third([&](){
+		lockK.Lock();
+
+		owns.release();
+		go.acquire();
+
+		// The third thread closes the circle and is let in
+		QThread::msleep(150);
+
+		lockL.Lock("D");
+
+		QThread::msleep(800);
+
+		addEvent(QStringLiteral("third-leaves-L"));
+		lockL.Unlock();
+
+		lockK.Unlock();
+	});
+
+	owns.acquire(3);
+	go.release(3);
+
+	first.join();
+	second.join();
+	third.join();
+
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QVERIFY2(order.indexOf(QStringLiteral("second-releases-M")) < order.indexOf(QStringLiteral("third-leaves-L")), qPrintable(order));
+	QVERIFY2(order.indexOf(QStringLiteral("third-leaves-L")) < order.indexOf(QStringLiteral("first-continues")), qPrintable(order));
+}
+
+
+void CCompositeLockTest::testFastPath_ManyThreadsWithOwnLocks()
+{
+	constexpr int threadCount = 8;
+	constexpr int iterationCount = 100000;
+
+	icomp::CCompositeLock sharedLock;
+	icomp::CCompositeLock ownLocks[threadCount];
+	int sharedCounter = 0;
+	int ownCounters[threadCount] = {};
+
+	std::vector<std::thread> threads;
+	for (int threadIndex = 0; threadIndex < threadCount; ++threadIndex){
+		threads.emplace_back([&, threadIndex](){
+			for (int i = 0; i < iterationCount; ++i){
+				icomp::CCompositeLock::CLocker ownLocker(ownLocks[threadIndex], "own");
+				icomp::CCompositeLock::CLocker nestedLocker(ownLocks[threadIndex]);
+
+				++ownCounters[threadIndex];
+
+				if ((i % 16) == 0){
+					icomp::CCompositeLock::CLocker sharedLocker(sharedLock);
+
+					++sharedCounter;
+				}
+			}
+		});
+	}
+
+	for (std::thread& thread : threads){
+		thread.join();
+	}
+
+	for (int counter : ownCounters){
+		QCOMPARE(counter, iterationCount);
+	}
+
+	QCOMPARE(sharedCounter, threadCount * ((iterationCount + 15) / 16));
+}
+
+
 I_ADD_TEST(CCompositeLockTest);
 
 
