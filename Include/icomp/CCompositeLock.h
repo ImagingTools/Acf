@@ -64,6 +64,9 @@ public:
 		explicit CLocker(CCompositeLock& lock, const QByteArray& wantedId = QByteArray());
 		~CLocker();
 
+		CLocker(const CLocker&) = delete;
+		CLocker& operator=(const CLocker&) = delete;
+
 	private:
 		CCompositeLock& m_lock;
 	};
@@ -79,6 +82,9 @@ public:
 		explicit CExclusiveScope(CCompositeLock& lock);
 		~CExclusiveScope();
 
+		CExclusiveScope(const CExclusiveScope&) = delete;
+		CExclusiveScope& operator=(const CExclusiveScope&) = delete;
+
 	private:
 		CCompositeLock& m_lock;
 	};
@@ -91,6 +97,9 @@ public:
 	public:
 		CCreationScope(CCompositeLock& lock, const QByteArray& componentId);
 		~CCreationScope();
+
+		CCreationScope(const CCreationScope&) = delete;
+		CCreationScope& operator=(const CCreationScope&) = delete;
 
 	private:
 		CCompositeLock& m_lock;
