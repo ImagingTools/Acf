@@ -34,6 +34,7 @@ private Q_SLOTS:
 	void testMessages_AreWrittenWithoutTheRegistryMutex();
 	void testTimeout_SuspendedOwnerWaitsUntilTheEnteredThreadLeaves();
 	void testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATimeout();
+	void testCircle_RestoredOwnerIsLetInAgain();
 	void testFastPath_ManyThreadsWithOwnLocks();
 	void testExclusive_OwnerInExclusiveScopeIsNotEntered();
 	void testExclusive_ThreadWithoutComponentIdIsNotLetIn();

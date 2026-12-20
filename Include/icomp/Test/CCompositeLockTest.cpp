@@ -110,13 +110,20 @@ void CCompositeLockTest::testLock_TimesOutWhileAnotherThreadOwnsIt()
 
 	isOwned.acquire();
 
+	// The observations are checked after the owner has finished: a failed check must not leave a joinable thread
 	QElapsedTimer timer;
 	timer.start();
-	QVERIFY(!lock.TryLockFor(200));
-	QVERIFY(timer.elapsed() >= 150);
+	const bool isLocked = lock.TryLockFor(200);
+	const qint64 elapsedMs = timer.elapsed();
+	if (isLocked){
+		lock.Unlock();
+	}
 
 	isReleased.release();
 	owner.join();
+
+	QVERIFY(!isLocked);
+	QVERIFY(elapsedMs >= 150);
 
 	// A timeout leaves the lock usable
 	QVERIFY(lock.TryLockFor(s_longTimeoutMs));
@@ -139,11 +146,12 @@ void CCompositeLockTest::testLock_ReleasedLockIsTakenByAWaitingThread()
 	});
 
 	QTest::qWait(100);
-	QVERIFY(!isTaken);
+	const bool isTakenWhileOwned = isTaken;
 
 	lock.Unlock();
 	waiter.join();
 
+	QVERIFY(!isTakenWhileOwned);
 	QVERIFY(isTaken);
 }
 
@@ -600,11 +608,8 @@ void CCompositeLockTest::testMessages_AreWrittenWithoutTheRegistryMutex()
 	SetLoggerLock(nullptr);
 
 	if (!isFinished){
-		// The threads keep their locks alive by the shared pointers, the logger lock stays owned
-		first.detach();
-		second.detach();
-
-		QFAIL("The message handler could not use a composite lock");
+		// The threads hang with the registry mutex locked, the following tests could not run
+		qFatal("The message handler could not use a composite lock: the messages are written under the registry mutex");
 	}
 
 	first.join();
@@ -920,6 +925,108 @@ void CCompositeLockTest::testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATi
 	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
 	QVERIFY2(order.indexOf(QStringLiteral("second-releases-M")) < order.indexOf(QStringLiteral("third-leaves-L")), qPrintable(order));
 	QVERIFY2(order.indexOf(QStringLiteral("third-leaves-L")) < order.indexOf(QStringLiteral("first-continues")), qPrintable(order));
+}
+
+
+void CCompositeLockTest::testCircle_RestoredOwnerIsLetInAgain()
+{
+	// The first thread owns L and N (creating 'E' in N) and waits for M. The third thread owns M and waits for P of
+	// the second thread, which closes the circle by waiting for L: it enters L above the first thread.
+	// It releases P, and the third thread then waits for 'E' in N: this circle cannot be resolved while the first
+	// thread is a suspended owner. When the second thread leaves L, the first thread must be let into M.
+	icomp::CCompositeLock lockL;
+	icomp::CCompositeLock lockM;
+	icomp::CCompositeLock lockN;
+	icomp::CCompositeLock lockP;
+
+	QSemaphore owns;
+	QSemaphore start;
+	std::atomic<bool> isFirstInM(false);
+	std::atomic<bool> isSecondInL(false);
+	std::atomic<bool> isThirdInN(false);
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	std::thread first([&](){
+		lockL.Lock();
+		lockN.Lock();
+
+		{
+			icomp::CCompositeLock::CCreationScope creation(lockN, "E");
+
+			owns.release();
+			start.acquire();
+
+			if (lockM.TryLockFor(s_longTimeoutMs, "m")){
+				isFirstInM = true;
+				lockM.Unlock();
+			}
+		}
+
+		lockN.Unlock();
+		lockL.Unlock();
+	});
+
+	std::thread second([&](){
+		lockP.Lock();
+
+		owns.release();
+		start.acquire();
+
+		// The second thread closes the circle, so it is let in
+		QThread::msleep(200);
+
+		if (lockL.TryLockFor(s_longTimeoutMs, "x")){
+			isSecondInL = true;
+
+			lockP.Unlock();
+
+			// The third thread starts waiting for 'E'
+			QThread::msleep(200);
+
+			lockL.Unlock();
+		}
+		else{
+			lockP.Unlock();
+		}
+	});
+
+	std::thread third([&](){
+		lockM.Lock();
+
+		owns.release();
+		start.acquire();
+
+		QThread::msleep(100);
+
+		if (lockP.TryLockFor(s_longTimeoutMs, "p")){
+			lockP.Unlock();
+		}
+
+		if (lockN.TryLockFor(s_longTimeoutMs, "E")){
+			isThirdInN = true;
+			lockN.Unlock();
+		}
+
+		lockM.Unlock();
+	});
+
+	owns.acquire(3);
+
+	QElapsedTimer timer;
+	timer.start();
+
+	start.release(3);
+
+	first.join();
+	second.join();
+	third.join();
+
+	QVERIFY(isSecondInL);
+	QVERIFY(isFirstInM);
+	QVERIFY(isThirdInN);
+	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 2);
 }
 
 

@@ -177,6 +177,13 @@ void CCompositeLock::Unlock()
 
 	registry.suspendedCondition.wakeAll();
 	m_condition.wakeAll();
+
+	// The restored owner can be let in elsewhere again: a circle through the lock it waits for
+	// could not be resolved while it was suspended, so it has to be checked again
+	const WaitInfo* ownerInfoPtr = registry.waiting.value(frame.owner);
+	if ((ownerInfoPtr != nullptr) && (ownerInfoPtr->lockPtr != nullptr) && (ownerInfoPtr->lockPtr != this)){
+		ownerInfoPtr->lockPtr->m_condition.wakeAll();
+	}
 }
 
 
@@ -239,8 +246,9 @@ CCompositeLock::Registry& CCompositeLock::GetRegistry()
 
 bool CCompositeLock::TryLockFast(Qt::HANDLE threadId)
 {
-	// Only this thread can set or clear itself as the owner, so the relaxed load is exact for this comparison
-	if (m_owner.load(std::memory_order_relaxed) == threadId){
+	// Another thread can make this thread the owner (a suspended owner is restored while it writes messages
+	// in LockInternal() without the registry mutex): the acquire load sees the owner state written before
+	if (m_owner.load(std::memory_order_acquire) == threadId){
 		++m_depth;
 
 		return true;
