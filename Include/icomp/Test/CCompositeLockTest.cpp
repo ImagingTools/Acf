@@ -1355,6 +1355,142 @@ void CCompositeLockTest::testFastPath_ManyThreadsWithOwnLocks()
 }
 
 
+namespace
+{
+
+
+QMutex s_criticalMessagesMutex;
+QStringList s_criticalMessages;
+
+
+void CollectingMessageHandler(QtMsgType type, const QMessageLogContext& /*context*/, const QString& message)
+{
+	if (type == QtCriticalMsg){
+		QMutexLocker locker(&s_criticalMessagesMutex);
+
+		s_criticalMessages.append(message);
+	}
+}
+
+
+QStringList TakeCriticalMessages()
+{
+	QMutexLocker locker(&s_criticalMessagesMutex);
+
+	QStringList messages;
+	messages.swap(s_criticalMessages);
+
+	return messages;
+}
+
+
+} // namespace
+
+
+void CCompositeLockTest::testExclusive_EnteredThreadIsReportedWhenItChangesTheComposite()
+{
+	// The first thread owns X, creates 'E' in it and waits for Y without a subcomponent ID, so only the second thread
+	// can be let in, whichever thread closes the circle. The second thread enters X above the first one and changes X
+	// as a whole: it is reported once for its nested scopes, the scope of the owner itself is not reported.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+	QSemaphore owns;
+	QSemaphore start;
+	std::atomic<bool> isFirstInY(false);
+	std::atomic<bool> isSecondInX(false);
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	TakeCriticalMessages();
+	QtMessageHandler previousHandler = qInstallMessageHandler(CollectingMessageHandler);
+
+	std::thread first([&](){
+		icomp::CCompositeLock::CLocker lockerX(lockX);
+
+		{
+			icomp::CCompositeLock::CExclusiveScope exclusive(lockX);
+		}
+
+		icomp::CCompositeLock::CCreationScope creation(lockX, "E");
+
+		owns.release();
+		start.acquire();
+
+		if (lockY.TryLockFor(s_longTimeoutMs)){
+			isFirstInY = true;
+			lockY.Unlock();
+		}
+	});
+
+	std::thread second([&](){
+		icomp::CCompositeLock::CLocker lockerY(lockY);
+
+		owns.release();
+		start.acquire();
+
+		if (lockX.TryLockFor(s_longTimeoutMs, "F")){
+			isSecondInX = true;
+
+			{
+				icomp::CCompositeLock::CExclusiveScope exclusive(lockX);
+				icomp::CCompositeLock::CExclusiveScope nestedExclusive(lockX);
+			}
+
+			lockX.Unlock();
+		}
+	});
+
+	owns.acquire(2);
+
+	QElapsedTimer timer;
+	timer.start();
+
+	start.release(2);
+
+	first.join();
+	second.join();
+
+	qInstallMessageHandler(previousHandler);
+
+	const QStringList messages = TakeCriticalMessages();
+
+	QVERIFY(isSecondInX);
+	QVERIFY(isFirstInY);
+	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QCOMPARE(messages.count(), 1);
+	QVERIFY(messages.first().contains(QStringLiteral("changed as a whole")));
+	QVERIFY(messages.first().endsWith(QStringLiteral(": E")));
+}
+
+
+void CCompositeLockTest::testDestroy_LockInUseIsReported()
+{
+	TakeCriticalMessages();
+	QtMessageHandler previousHandler = qInstallMessageHandler(CollectingMessageHandler);
+
+	{
+		icomp::CCompositeLock unusedLock;
+		icomp::CCompositeLock::CLocker locker(unusedLock);
+	}
+
+	const QStringList unusedMessages = TakeCriticalMessages();
+
+	{
+		icomp::CCompositeLock ownedLock;
+		ownedLock.Lock();
+	}
+
+	const QStringList ownedMessages = TakeCriticalMessages();
+
+	qInstallMessageHandler(previousHandler);
+
+	QVERIFY(unusedMessages.isEmpty());
+	QCOMPARE(ownedMessages.count(), 1);
+	QVERIFY(ownedMessages.first().contains(QStringLiteral("destroyed while a thread owns it")));
+}
+
+
 I_ADD_TEST(CCompositeLockTest);
 
 
