@@ -154,6 +154,12 @@ private:
 		int exclusiveDepth = 0;
 		QList<QByteArray> creating;
 		bool isHandover = false;
+
+		/**
+			Describes the hand-over to the thread that entered above this owner. It is written when that thread leaves the lock:
+			the message handler could need a lock of the suspended owner.
+		*/
+		QByteArray handoverMessage;
 	};
 
 	struct WaitInfo
@@ -166,7 +172,6 @@ private:
 		QByteArray wantedId;
 		bool isGranted = false;
 		bool isReported = false;
-		QByteArray handoverMessage;
 	};
 
 	struct Registry;
