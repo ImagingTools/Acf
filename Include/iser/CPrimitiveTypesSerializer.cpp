@@ -213,6 +213,13 @@ bool CPrimitiveTypesSerializer::SerializeDateTime(iser::IArchive& archive, QDate
 	else{
 		QString dateTimeString;
 		if (archive.Process(dateTimeString)){
+			// An empty date is the usual case: parsing it by a format gives the same null date, but is slow
+			if (dateTimeString.isEmpty()){
+				dateTime = QDateTime();
+
+				return true;
+			}
+
 #if QT_VERSION >= 0x050900
 			// Check whether this string is an ISO-String
 			if (dateTimeString.contains("T")){
