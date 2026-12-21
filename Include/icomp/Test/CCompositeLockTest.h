@@ -41,6 +41,8 @@ private Q_SLOTS:
 	void testFastPath_ManyThreadsWithOwnLocks();
 	void testExclusive_OwnerInExclusiveScopeIsNotEntered();
 	void testExclusive_ThreadWithoutComponentIdIsNotLetIn();
+	void testExclusive_EnteredThreadIsReportedWhenItChangesTheComposite();
+	void testDestroy_LockInUseIsReported();
 
 private:
 	/**

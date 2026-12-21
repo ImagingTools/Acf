@@ -114,6 +114,16 @@ CCompositeLock::CCompositeLock()
 }
 
 
+CCompositeLock::~CCompositeLock()
+{
+	// A waiting thread keeps the address of the lock in the registry, where the circle search of any thread reads it.
+	// Destroying a lock in use was already undefined with a mutex, here it can also break unrelated threads
+	if ((m_owner.load() != nullptr) || (m_waitingCount.load() > 0)){
+		qCritical("Components creation: the lock of a composite is destroyed while a thread owns it or waits for it");
+	}
+}
+
+
 void CCompositeLock::Lock(const QByteArray& wantedId)
 {
 	if (!TryLockFast(QThread::currentThreadId())){
@@ -648,6 +658,32 @@ void CCompositeLock::BeginExclusive()
 	Q_ASSERT(m_owner.load(std::memory_order_relaxed) == QThread::currentThreadId());
 
 	++m_exclusiveDepth;
+
+	// The scope only keeps other threads out. A thread that entered the lock above a suspended owner changes
+	// the composite while the suspended owner is inside it, creating its subcomponents. Without the hand-over this
+	// thread would have waited until the owner left (forever in a circle). The change cannot be deferred here, so it
+	// is reported, once for the outermost scope
+	if (!m_isHandover || (m_exclusiveDepth > 1)){
+		return;
+	}
+
+	QByteArray suspendedIds;
+	{
+		QMutexLocker locker(&m_registryPtr->mutex);
+
+		for (const Frame& frame : std::as_const(m_suspended)){
+			for (const QByteArray& id : frame.creating){
+				suspendedIds += suspendedIds.isEmpty() ? id : (", " + id);
+			}
+		}
+	}
+
+	// Written without the registry mutex, like the other messages
+	qCritical(
+				"Components creation: a composite is changed as a whole (context change or teardown) by a thread that "
+				"entered it above a suspended owner, which continues afterwards on the changed composite; "
+				"the components being created by the suspended owner: %s",
+				suspendedIds.constData());
 }
 
 
