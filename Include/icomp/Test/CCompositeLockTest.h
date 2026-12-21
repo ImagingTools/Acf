@@ -35,6 +35,9 @@ private Q_SLOTS:
 	void testTimeout_SuspendedOwnerWaitsUntilTheEnteredThreadLeaves();
 	void testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATimeout();
 	void testCircle_RestoredOwnerIsLetInAgain();
+	void testCircle_SuspendedOwnerDoesNotTakeItsLockBeforeItContinues();
+	void testCircle_EnablingHandoverResolvesTheWaitingCircle();
+	void testMessages_HandoverWarningIsWrittenAfterLeaving();
 	void testFastPath_ManyThreadsWithOwnLocks();
 	void testExclusive_OwnerInExclusiveScopeIsNotEntered();
 	void testExclusive_ThreadWithoutComponentIdIsNotLetIn();

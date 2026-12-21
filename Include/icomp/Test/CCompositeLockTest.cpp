@@ -928,6 +928,45 @@ void CCompositeLockTest::testChain_SuspendedOwnerWaitsWhenItsLockIsReleasedByATi
 }
 
 
+namespace
+{
+
+
+std::atomic<int> s_countedCriticalCount(0);
+
+
+void CountingMessageHandler(QtMsgType type, const QMessageLogContext& /*context*/, const QString& /*message*/)
+{
+	if (type == QtCriticalMsg){
+		++s_countedCriticalCount;
+	}
+}
+
+
+std::atomic<icomp::CCompositeLock*> s_handoverWarningLockPtr(nullptr);
+std::atomic<bool> s_hasHandoverWarningHandlerLocked(false);
+
+
+/**
+	Locks a composite of the suspended owner without a subcomponent ID when the hand-over warning is written.
+*/
+void HandoverWarningMessageHandler(QtMsgType type, const QMessageLogContext& /*context*/, const QString& message)
+{
+	if ((type != QtWarningMsg) || !message.contains(QStringLiteral("entered a composite"))){
+		return;
+	}
+
+	icomp::CCompositeLock* lockPtr = s_handoverWarningLockPtr.exchange(nullptr);
+	if ((lockPtr != nullptr) && lockPtr->TryLockFor(s_longTimeoutMs)){
+		s_hasHandoverWarningHandlerLocked = true;
+		lockPtr->Unlock();
+	}
+}
+
+
+} // namespace
+
+
 void CCompositeLockTest::testCircle_RestoredOwnerIsLetInAgain()
 {
 	// The first thread owns L and N (creating 'E' in N) and waits for M. The third thread owns M and waits for P of
@@ -1013,6 +1052,11 @@ void CCompositeLockTest::testCircle_RestoredOwnerIsLetInAgain()
 
 	owns.acquire(3);
 
+	// The circle of the first and the third thread is resolved when the second thread leaves L:
+	// it must not be reported as a circular dependency
+	s_countedCriticalCount = 0;
+	QtMessageHandler previousHandler = qInstallMessageHandler(CountingMessageHandler);
+
 	QElapsedTimer timer;
 	timer.start();
 
@@ -1022,11 +1066,222 @@ void CCompositeLockTest::testCircle_RestoredOwnerIsLetInAgain()
 	second.join();
 	third.join();
 
+	qInstallMessageHandler(previousHandler);
+
 	QVERIFY(isSecondInL);
 	QVERIFY(isFirstInM);
 	QVERIFY(isThirdInN);
 	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
 	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 2);
+	QCOMPARE(s_countedCriticalCount.load(), 0);
+}
+
+
+void CCompositeLockTest::testCircle_SuspendedOwnerDoesNotTakeItsLockBeforeItContinues()
+{
+	// The first thread owns X and waits for Y of the second thread, which enters X above it, releases Y
+	// and then needs Y again, without a subcomponent ID. The suspended first thread must not take Y in the meantime.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+
+	QSemaphore owns;
+	QSemaphore start;
+	std::atomic<bool> isFirstInY(false);
+	std::atomic<bool> isSecondInX(false);
+	std::atomic<bool> isSecondInYAgain(false);
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	std::thread first([&](){
+		lockX.Lock();
+
+		owns.release();
+		start.acquire();
+
+		if (lockY.TryLockFor(s_longTimeoutMs, "y")){
+			isFirstInY = true;
+			lockY.Unlock();
+		}
+
+		lockX.Unlock();
+	});
+
+	std::thread second([&](){
+		lockY.Lock();
+
+		owns.release();
+		start.acquire();
+
+		// The second thread closes the circle, so it is let in
+		QThread::msleep(100);
+
+		if (lockX.TryLockFor(s_longTimeoutMs, "x")){
+			isSecondInX = true;
+
+			lockY.Unlock();
+
+			// The first thread is woken by the release of Y
+			QThread::msleep(100);
+
+			if (lockY.TryLockFor(s_longTimeoutMs)){
+				isSecondInYAgain = true;
+				lockY.Unlock();
+			}
+
+			lockX.Unlock();
+		}
+		else{
+			lockY.Unlock();
+		}
+	});
+
+	owns.acquire(2);
+
+	QElapsedTimer timer;
+	timer.start();
+
+	start.release(2);
+
+	first.join();
+	second.join();
+
+	QVERIFY(isSecondInX);
+	QVERIFY(isSecondInYAgain);
+	QVERIFY(isFirstInY);
+	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+}
+
+
+void CCompositeLockTest::testCircle_EnablingHandoverResolvesTheWaitingCircle()
+{
+	// The threads wait in a circle while the hand-over is disabled, and continue when it is enabled
+	icomp::CCompositeLock::SetHandoverEnabled(false);
+
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	std::atomic<bool> isFirstInY(false);
+	std::atomic<bool> isSecondInX(false);
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	std::thread first([&](){
+		lockX.Lock();
+
+		firstOwns.release();
+		secondOwns.acquire();
+
+		if (lockY.TryLockFor(s_longTimeoutMs, "D")){
+			isFirstInY = true;
+			lockY.Unlock();
+		}
+
+		lockX.Unlock();
+	});
+
+	std::thread second([&](){
+		lockY.Lock();
+
+		secondOwns.release();
+		firstOwns.acquire();
+
+		if (lockX.TryLockFor(s_longTimeoutMs, "E")){
+			isSecondInX = true;
+			lockX.Unlock();
+		}
+
+		lockY.Unlock();
+	});
+
+	QElapsedTimer timer;
+	timer.start();
+
+	QThread::msleep(300);
+
+	icomp::CCompositeLock::SetHandoverEnabled(true);
+
+	first.join();
+	second.join();
+
+	QVERIFY(isFirstInY);
+	QVERIFY(isSecondInX);
+	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+}
+
+
+void CCompositeLockTest::testMessages_HandoverWarningIsWrittenAfterLeaving()
+{
+	// The first thread owns X and Z and waits for Y of the second thread, which enters X above it.
+	// The message handler of the hand-over warning locks Z without a subcomponent ID: this works only if the
+	// warning is written after the second thread has left X, when the first thread can continue.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+	icomp::CCompositeLock lockZ;
+
+	QSemaphore owns;
+	QSemaphore start;
+	std::atomic<bool> isFirstInY(false);
+	std::atomic<bool> isSecondInX(false);
+
+	s_hasHandoverWarningHandlerLocked = false;
+	s_handoverWarningLockPtr = &lockZ;
+
+	QtMessageHandler previousHandler = qInstallMessageHandler(HandoverWarningMessageHandler);
+
+	std::thread first([&](){
+		lockX.Lock();
+		lockZ.Lock();
+
+		owns.release();
+		start.acquire();
+
+		if (lockY.TryLockFor(s_longTimeoutMs, "y")){
+			isFirstInY = true;
+			lockY.Unlock();
+		}
+
+		lockZ.Unlock();
+		lockX.Unlock();
+	});
+
+	std::thread second([&](){
+		lockY.Lock();
+
+		owns.release();
+		start.acquire();
+
+		// The second thread closes the circle, so it is let in
+		QThread::msleep(100);
+
+		if (lockX.TryLockFor(s_longTimeoutMs, "x")){
+			isSecondInX = true;
+			lockX.Unlock();
+		}
+
+		lockY.Unlock();
+	});
+
+	owns.acquire(2);
+
+	QElapsedTimer timer;
+	timer.start();
+
+	start.release(2);
+
+	first.join();
+	second.join();
+
+	qInstallMessageHandler(previousHandler);
+	s_handoverWarningLockPtr = nullptr;
+
+	QVERIFY(isSecondInX);
+	QVERIFY(isFirstInY);
+	QVERIFY(s_hasHandoverWarningHandlerLocked);
+	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
 }
 
 

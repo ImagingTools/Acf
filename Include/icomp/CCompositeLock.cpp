@@ -178,11 +178,18 @@ void CCompositeLock::Unlock()
 	registry.suspendedCondition.wakeAll();
 	m_condition.wakeAll();
 
-	// The restored owner can be let in elsewhere again: a circle through the lock it waits for
+	// The restored owner can take the lock it waits for, or be let in elsewhere again: a circle through that lock
 	// could not be resolved while it was suspended, so it has to be checked again
 	const WaitInfo* ownerInfoPtr = registry.waiting.value(frame.owner);
 	if ((ownerInfoPtr != nullptr) && (ownerInfoPtr->lockPtr != nullptr) && (ownerInfoPtr->lockPtr != this)){
 		ownerInfoPtr->lockPtr->m_condition.wakeAll();
+	}
+
+	locker.unlock();
+
+	// Written after this thread has left the lock: the message handler could need a lock of the restored owner
+	if (!frame.handoverMessage.isEmpty()){
+		qWarning("%s", frame.handoverMessage.constData());
 	}
 }
 
@@ -216,7 +223,22 @@ int CCompositeLock::GetHandoverCount()
 
 void CCompositeLock::SetHandoverEnabled(bool isEnabled)
 {
-	GetRegistry().isHandoverEnabled.storeRelaxed(isEnabled ? 1 : 0);
+	Registry& registry = GetRegistry();
+
+	QMutexLocker locker(&registry.mutex);
+
+	registry.isHandoverEnabled.storeRelaxed(isEnabled ? 1 : 0);
+
+	if (isEnabled){
+		// The threads that already wait in a circle check it again
+		for (const WaitInfo* infoPtr : std::as_const(registry.waiting)){
+			if (infoPtr->lockPtr != nullptr){
+				infoPtr->lockPtr->m_condition.wakeAll();
+			}
+		}
+
+		registry.suspendedCondition.wakeAll();
+	}
 }
 
 
@@ -318,7 +340,13 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 
 	bool retVal = true;
 	for (;;){
-		if (info.isGranted || TryLockFast(threadId)){
+		if (info.isGranted){
+			break;
+		}
+
+		// A suspended owner does not take the lock before it continues: the thread that entered its lock above it
+		// could need this lock again. When the owner is restored, this lock is woken.
+		if (!registry.suspendedIn.contains(threadId) && TryLockFast(threadId)){
 			break;
 		}
 
@@ -370,13 +398,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 		registry.waiting.insert(threadId, outerInfoPtr);
 	}
 
-	const QByteArray handoverMessage = info.handoverMessage;
-
 	locker.unlock();
-
-	if (!handoverMessage.isEmpty()){
-		qWarning("%s", handoverMessage.constData());
-	}
 
 	return retVal;
 }
@@ -525,11 +547,10 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 			suspendedIds += suspendedIds.isEmpty() ? id : (", " + id);
 		}
 
-		info.handoverMessage = "Components creation: the thread that needs '" + info.wantedId + "' enters a composite whose owner "
-					"waits for a lock held by this thread, the components being created by the owner: " + suspendedIds;
-
 		// The owner is suspended, it waits in LockInternal() and does not touch its state
 		Frame frame;
+		frame.handoverMessage = "Components creation: the thread that needed '" + info.wantedId + "' entered a composite whose owner "
+					"waited for a lock held by this thread, the components being created by the owner: " + suspendedIds;
 		frame.owner = ownerId;
 		frame.depth = lock.m_depth;
 		frame.exclusiveDepth = lock.m_exclusiveDepth;
@@ -554,8 +575,24 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 		return;
 	}
 
-	// No thread of the circle can be let in: each of them needs a component being created by the thread it waits for,
-	// waits for an owner that changes the composite as a whole, or is a suspended owner itself
+	// No thread of the circle can be let in now: each of them needs a component being created by the thread it waits for,
+	// waits for an owner that changes the composite as a whole, or is a suspended owner itself.
+	// A thread that entered the lock of a suspended owner of the circle and is not part of it will leave that lock:
+	// the circle is checked again then, it is not a circular dependency (yet).
+	for (Qt::HANDLE circleId : std::as_const(circle)){
+		const auto suspendedIter = registry.suspendedIn.constFind(circleId);
+		if (suspendedIter == registry.suspendedIn.cend()){
+			continue;
+		}
+
+		for (const CCompositeLock* lockPtr : *suspendedIter){
+			const Qt::HANDLE ownerId = lockPtr->m_owner.load();
+			if ((ownerId != nullptr) && !circle.contains(ownerId)){
+				return;
+			}
+		}
+	}
+
 	for (Qt::HANDLE circleId : std::as_const(circle)){
 		if (registry.waiting.value(circleId)->isReported){
 			return;
