@@ -9,6 +9,7 @@
 #include <QtCore/QByteArray>
 #include <QtCore/QList>
 #include <QtCore/QSet>
+#include <QtCore/QSemaphore>
 #include <QtCore/QWaitCondition>
 #include <QtCore/QThread>
 
@@ -202,7 +203,23 @@ private:
 	static std::atomic<Registry*> s_registryPtr;
 
 	bool TryLockFast(Qt::HANDLE threadId);
-	bool LockInternal(const QByteArray& wantedId, int timeoutMs);
+
+	friend class CLockWaitProbe;
+
+	// One probe per observed call. The caller keeps it alive until the worker joins.
+	struct WaitProbe
+	{
+		QSemaphore waiting;
+		QSemaphore skippedFreeLock;
+		QSemaphore suspendedAfterTimeout;
+		std::atomic<bool> failed{false};
+		bool expired = false; // Protected by the registry mutex.
+	};
+
+	void ExpireWait(WaitProbe& probe);
+
+	template<bool observe = false>
+	bool LockInternal(const QByteArray& wantedId, int timeoutMs, WaitProbe* probe = nullptr);
 
 	/**
 		Checks whether the current or a suspended owner is creating the given subcomponent.

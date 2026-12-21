@@ -50,7 +50,7 @@ private:
 		the second thread owns Y and creates 'C' in it. The first one needs 'D' of Y, the second one needs 'E' of X.
 		Returns the number of the threads that got the lock they waited for.
 	*/
-	int RunTwoLocksCircle(bool isFirstThreadWaitingFirst, int timeoutMs, QString& order);
+	int RunTwoLocksCircle(bool isFirstThreadWaitingFirst, bool expireFirst, QString& order);
 };
 
 

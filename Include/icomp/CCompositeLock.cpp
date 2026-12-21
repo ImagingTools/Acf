@@ -307,7 +307,17 @@ bool CCompositeLock::TryLockFast(Qt::HANDLE threadId)
 }
 
 
-bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
+void CCompositeLock::ExpireWait(WaitProbe& probe)
+{
+	QMutexLocker locker(&m_registryPtr->mutex);
+	probe.expired = true;
+	m_condition.wakeAll();
+}
+
+
+// The production specialization contains no probe checks.
+template<bool observe>
+bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs, WaitProbe* probe)
 {
 	// The waiting threads of this lock are only in the registry of the lock, so they are woken by any binary,
 	// and the locks of the circles found there are all locks of this registry
@@ -380,6 +390,17 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 			continue;
 		}
 
+		if constexpr (observe){
+			// Publish only a stable wait, after circle resolution and any unlocked logging.
+			probe->waiting.release();
+			if (registry.suspendedIn.contains(threadId) && (m_owner.load() == nullptr)){
+				probe->skippedFreeLock.release();
+			}
+			if (probe->expired){
+				timeoutMs = 0;
+			}
+		}
+
 		if (timeoutMs < 0){
 			m_condition.wait(&registry.mutex);
 
@@ -388,6 +409,12 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 
 		const qint64 timeLeft = timeoutMs - timer.elapsed();
 		if (timeLeft <= 0){
+			if constexpr (observe){
+				// The real deadline is only a watchdog in an instrumented call.
+				if (!probe->expired){
+					probe->failed = true;
+				}
+			}
 			retVal = false;
 
 			break;
@@ -408,6 +435,11 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 			continue;
 		}
 
+		if constexpr (observe){
+			if (!retVal){
+				probe->suspendedAfterTimeout.release();
+			}
+		}
 		registry.suspendedCondition.wait(&registry.mutex);
 	}
 
@@ -422,6 +454,9 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 
 	return retVal;
 }
+
+
+template bool CCompositeLock::LockInternal<true>(const QByteArray&, int, WaitProbe*);
 
 
 bool CCompositeLock::IsCreating(const QByteArray& componentId) const
