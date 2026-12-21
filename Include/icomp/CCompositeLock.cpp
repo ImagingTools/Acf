@@ -107,6 +107,13 @@ CCompositeLock::CCreationScope::~CCreationScope()
 
 // public methods
 
+CCompositeLock::CCompositeLock()
+	// This code is linked into the binary that constructs the lock, so the lock uses the registry of that binary
+	:m_registryPtr(&GetRegistry())
+{
+}
+
+
 void CCompositeLock::Lock(const QByteArray& wantedId)
 {
 	if (!TryLockFast(QThread::currentThreadId())){
@@ -143,7 +150,8 @@ void CCompositeLock::Unlock()
 		m_owner.store(nullptr);
 
 		if (m_waitingCount.load() > 0){
-			QMutexLocker locker(&GetRegistry().mutex);
+			// The registry of the lock, not of the binary that runs this code: the waiting thread waits with its mutex
+			QMutexLocker locker(&m_registryPtr->mutex);
 
 			m_condition.wakeAll();
 		}
@@ -152,7 +160,7 @@ void CCompositeLock::Unlock()
 	}
 
 	// The thread entered the lock above a suspended owner, which continues now
-	Registry& registry = GetRegistry();
+	Registry& registry = *m_registryPtr;
 
 	QMutexLocker locker(&registry.mutex);
 
@@ -203,7 +211,7 @@ bool CCompositeLock::IsCreatedBySuspendedOwner(const QByteArray& componentId) co
 		return false;
 	}
 
-	QMutexLocker locker(&GetRegistry().mutex);
+	QMutexLocker locker(&m_registryPtr->mutex);
 
 	for (const Frame& frame : m_suspended){
 		if (frame.creating.contains(componentId)){
@@ -291,7 +299,9 @@ bool CCompositeLock::TryLockFast(Qt::HANDLE threadId)
 
 bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 {
-	Registry& registry = GetRegistry();
+	// The waiting threads of this lock are only in the registry of the lock, so they are woken by any binary,
+	// and the locks of the circles found there are all locks of this registry
+	Registry& registry = *m_registryPtr;
 	const Qt::HANDLE threadId = QThread::currentThreadId();
 
 	QMutexLocker locker(&registry.mutex);
