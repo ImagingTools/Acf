@@ -739,42 +739,72 @@ void CCompositeLockTest::testExclusive_ThreadWithoutComponentIdIsNotLetIn()
 
 void CCompositeLockTest::testRegistry_ConcurrentFirstUseSharesOneRegistry()
 {
-	// All the locks of the process see the same registry, even if many threads start waiting at the same time.
-	// A split registry would lose wake-ups: the test would hang until the timeouts.
-	// It is the first test, so the registry is created here (with MSVC the local statics are not thread-safe).
+	// The locks constructed by the threads of one binary use the same registry, even if the threads construct them
+	// at the same time. It is the first test, so the registry is created here (with MSVC the local statics are not thread-safe).
+	// With split registries the circle of the first and the last lock would not be found: the test would wait until the timeouts.
 	constexpr int threadCount = 8;
 
-	icomp::CCompositeLock lock;
-	lock.Lock();
+	std::vector<std::unique_ptr<icomp::CCompositeLock>> locks(threadCount);
 
 	QSemaphore started;
-	std::atomic<int> gotLock(0);
+	std::atomic<bool> isConstructing(false);
 
 	std::vector<std::thread> threads;
 	for (int threadIndex = 0; threadIndex < threadCount; ++threadIndex){
-		threads.emplace_back([&](){
+		threads.emplace_back([&locks, &started, &isConstructing, threadIndex](){
 			started.release();
 
-			if (lock.TryLockFor(s_longTimeoutMs, "x")){
-				++gotLock;
-				lock.Unlock();
+			while (!isConstructing.load()){
+				std::this_thread::yield();
 			}
+
+			locks[threadIndex].reset(new icomp::CCompositeLock);
 		});
 	}
 
 	started.acquire(threadCount);
-	QThread::msleep(50);
-
-	QElapsedTimer timer;
-	timer.start();
-
-	lock.Unlock();
+	isConstructing.store(true);
 
 	for (std::thread& thread : threads){
 		thread.join();
 	}
 
-	QCOMPARE(gotLock.load(), threadCount);
+	icomp::CCompositeLock& firstLock = *locks.front();
+	icomp::CCompositeLock& lastLock = *locks.back();
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	QSemaphore owned;
+	QSemaphore waiting;
+	std::atomic<int> gotLock(0);
+
+	auto runOwner = [&owned, &waiting, &gotLock](icomp::CCompositeLock& ownLock, icomp::CCompositeLock& otherLock, const QByteArray& wantedId){
+		icomp::CCompositeLock::CLocker locker(ownLock);
+
+		owned.release();
+		waiting.acquire();
+
+		if (otherLock.TryLockFor(s_longTimeoutMs, wantedId)){
+			++gotLock;
+
+			otherLock.Unlock();
+		}
+	};
+
+	QElapsedTimer timer;
+	timer.start();
+
+	std::thread firstThread([&](){ runOwner(firstLock, lastLock, "last"); });
+	std::thread lastThread([&](){ runOwner(lastLock, firstLock, "first"); });
+
+	owned.acquire(2);
+	waiting.release(2);
+
+	firstThread.join();
+	lastThread.join();
+
+	QCOMPARE(gotLock.load(), 2);
+	QVERIFY(icomp::CCompositeLock::GetHandoverCount() > handoverCount);
 	QVERIFY(timer.elapsed() < s_longTimeoutMs / 2);
 }
 

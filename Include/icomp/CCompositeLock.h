@@ -47,6 +47,13 @@ namespace icomp
 	A free lock and a lock owned by the calling thread are taken without any mutex. Only a thread that has to wait uses
 	the registry mutex, which keeps the state of the waiting threads of the process. It is never held while the code
 	of a component runs, and the messages are written after it is released.
+
+	Each binary that links this static library (an application and the DLLs of the packages) has its own registry.
+	A lock always uses the registry of the binary that constructed it, also when it is locked or unlocked by the code
+	of another binary: the waiting thread and the thread that wakes it use the same mutex, so no wake-up is lost.
+	A circle is found only among the locks of one registry, a circle through the locks of several binaries is not
+	resolved (the threads wait as with a recursive mutex). \c GetHandoverCount() and \c SetHandoverEnabled() concern
+	the registry of the calling binary.
 */
 class CCompositeLock
 {
@@ -105,7 +112,7 @@ public:
 		CCompositeLock& m_lock;
 	};
 
-	CCompositeLock() = default;
+	CCompositeLock();
 	CCompositeLock(const CCompositeLock&) = delete;
 	CCompositeLock& operator=(const CCompositeLock&) = delete;
 
@@ -134,12 +141,13 @@ public:
 	bool IsCreatedBySuspendedOwner(const QByteArray& componentId) const;
 
 	/**
-		Number of the hand-overs since the start of the process.
+		Number of the hand-overs since the start of the process, in the locks constructed by the calling binary.
 	*/
 	static int GetHandoverCount();
 
 	/**
-		Turns the hand-over on or off for the process. It is on by default, \c ACF_COMPOSITE_LOCK_HANDOVER=0 turns it off.
+		Turns the hand-over on or off for the locks constructed by the calling binary.
+		It is on by default, \c ACF_COMPOSITE_LOCK_HANDOVER=0 turns it off.
 	*/
 	static void SetHandoverEnabled(bool isEnabled);
 
@@ -179,7 +187,7 @@ private:
 	static Registry& GetRegistry();
 
 	/**
-		The registry of the process. It is published by an atomic pointer that is initialized at compile time,
+		The registry of the binary. It is published by an atomic pointer that is initialized at compile time,
 		because the thread-safe initialization of the local statics is turned off for MSVC (/Zc:threadSafeInit-).
 	*/
 	static std::atomic<Registry*> s_registryPtr;
@@ -228,6 +236,12 @@ private:
 	void EndExclusive();
 
 private:
+	/**
+		Registry of the binary that constructed the lock. All threads wait for the lock and are woken through its mutex,
+		whichever binary runs the code that locks or unlocks it.
+	*/
+	Registry* const m_registryPtr;
+
 	/**
 		Thread that runs in the lock: the owner, or the thread that entered it last above the suspended owners.
 		Null if the lock is free.
