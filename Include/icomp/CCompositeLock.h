@@ -30,9 +30,14 @@ namespace icomp
 	them needs is not being created by the thread that it waits for, the thread enters the lock above the suspended owner,
 	creates what it needs, leaves, and the owner continues. This is the order in which a single thread would create the
 	same components by recursion.
-	The thread never gets a component that is being created by the suspended owner (a real circular dependency of the
-	components): it waits as before, and the circle is reported. A thread that is already inside the lock above
-	a suspended owner can check it with \c IsCreatedBySuspendedOwner().
+	The thread is never let in to get a component that is being created by the owner or a suspended owner: it waits as
+	before, and the circle is reported. A thread that is already inside the lock above a suspended owner cannot wait for
+	such a component, it can check it with \c IsCreatedBySuspendedOwner().
+
+	Not every circle is resolved, and a reported circle is not always a circular dependency of the components.
+	A suspended owner is not let in anywhere until the threads above it have left. If one of them needs a component that
+	this owner is still creating, all of them wait forever, although a single thread could create the same components.
+	Two threads are enough for that. Without the hand-over such threads would already wait forever in the first circle.
 
 	Only a thread that waits for a named subcomponent can be let in. A thread that waits without a subcomponent ID
 	is never let in, and nobody enters a lock while its owner or a suspended owner below it is in a \c CExclusiveScope
@@ -258,7 +263,8 @@ private:
 	std::atomic<Qt::HANDLE> m_owner{nullptr};
 
 	/**
-		Number of the threads that wait in \c LockInternal() for this lock.
+		Number of the threads that wait in \c LockInternal() for this lock. Only the destructor uses it:
+		\c Unlock() must not read it after it has released the lock, see there.
 	*/
 	std::atomic<int> m_waitingCount{0};
 

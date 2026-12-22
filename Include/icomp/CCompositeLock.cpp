@@ -55,6 +55,12 @@ struct CCompositeLock::Registry
 	*/
 	QWaitCondition suspendedCondition;
 
+	/**
+		Number of the threads in LockInternal(), for all the locks of the registry. A thread that has released a lock
+		can read it, but not a member of the lock: the lock can already be destroyed.
+	*/
+	std::atomic<int> waitingCount{0};
+
 	QAtomicInt handoverCount;
 	QAtomicInt isHandoverEnabled;
 };
@@ -154,24 +160,34 @@ void CCompositeLock::Unlock()
 	Q_ASSERT(m_creating.isEmpty());
 	Q_ASSERT(m_exclusiveDepth == 0);
 
+	// The registry of the lock, not of the binary that runs this code: the waiting threads wait with its mutex.
+	// It is never destroyed
+	Registry& registry = *m_registryPtr;
+
 	if (!m_isHandover){
-		// Sequentially consistent with the increment of m_waitingCount in LockInternal():
+		// Sequentially consistent with the increment of waitingCount in LockInternal():
 		// either the waiting thread sees the free lock, or this thread sees the waiting one and wakes it
 		m_owner.store(nullptr);
 
-		if (m_waitingCount.load() > 0){
-			// The registry of the lock, not of the binary that runs this code: the waiting thread waits with its mutex
-			QMutexLocker locker(&m_registryPtr->mutex);
+		// The next owner can destroy the lock from here on, e.g. ~CCompositeComponent() takes the lock to wait for the other
+		// threads. The members are used only if a thread waits for the lock: it cannot be destroyed then,
+		// and the waiting thread does not continue while the registry mutex is locked
+		if (registry.waitingCount.load() > 0){
+			QMutexLocker locker(&registry.mutex);
 
-			m_condition.wakeAll();
+			for (const WaitInfo* infoPtr : std::as_const(registry.waiting)){
+				if (infoPtr->lockPtr == this){
+					m_condition.wakeAll();
+
+					break;
+				}
+			}
 		}
 
 		return;
 	}
 
 	// The thread entered the lock above a suspended owner, which continues now
-	Registry& registry = *m_registryPtr;
-
 	QMutexLocker locker(&registry.mutex);
 
 	Q_ASSERT(!m_suspended.isEmpty());
@@ -354,6 +370,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 	};
 
 	m_waitingCount.fetch_add(1);
+	registry.waitingCount.fetch_add(1);
 
 	QElapsedTimer timer;
 	timer.start();
@@ -396,6 +413,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 		m_condition.wait(&registry.mutex, static_cast<unsigned long>(timeLeft));
 	}
 
+	registry.waitingCount.fetch_sub(1);
 	m_waitingCount.fetch_sub(1);
 
 	// A suspended owner must not continue before the threads that entered its locks above it have left them,
@@ -598,7 +616,7 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 	// No thread of the circle can be let in now: each of them needs a component being created by the thread it waits for,
 	// waits for an owner that changes the composite as a whole, or is a suspended owner itself.
 	// A thread that entered the lock of a suspended owner of the circle and is not part of it will leave that lock:
-	// the circle is checked again then, it is not a circular dependency (yet).
+	// the circle is checked again then, it cannot be called unresolvable (yet).
 	for (Qt::HANDLE circleId : std::as_const(circle)){
 		const auto suspendedIter = registry.suspendedIn.constFind(circleId);
 		if (suspendedIter == registry.suspendedIn.cend()){
@@ -625,9 +643,10 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 
 		if (info.lockPtr != nullptr){
 			const QByteArray wantedText = info.wantedId.isEmpty() ? QByteArray("a component") : ("'" + info.wantedId + "'");
-			messages.append("Components creation: the components wait for each other (circular dependency), the thread needs " + wantedText +
+			messages.append("Components creation: the threads wait for each other and none of them can be let in, the thread needs " + wantedText +
 						" of a composite, which cannot be given out before a thread that waits for this thread continues "
-						"(or the composite is being changed as a whole)");
+						"(a circular dependency of the components, an unfavorable order of the threads, "
+						"or the composite is being changed as a whole)");
 		}
 	}
 }
