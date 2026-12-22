@@ -28,11 +28,23 @@ private slots:
 	void AutoReloadAfterOwnStoreTest_data();
 	void AutoReloadAfterOwnStoreTest();
 	void LockingTest();
+	void RelativePathTest();
+	void StoreInTempFolderTest();
 
 	void cleanupTestCase();
 
 private:
 	QString CreateTestFilePath(const QString& testName);
+
+	/**
+		Path stored in the file by a ifile::CRelativeFileNameParamComp (relative to the folder of the file).
+	*/
+	static QString ReadStoredPath(const QString& filePath);
+
+	/**
+		Files in the folder except the file and its lock, e.g. temporary files of a store left behind.
+	*/
+	static QStringList FindOtherFiles(const QString& filePath);
 	void CleanupTestFile(const QString& filePath);
 
 	/**

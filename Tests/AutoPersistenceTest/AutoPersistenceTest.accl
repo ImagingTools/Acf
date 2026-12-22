@@ -29,6 +29,10 @@
         <Element ComponentName="SelectionStoreOnBegin" X="650" Y="500" Note=""/>
         <Element ComponentName="SelectionStoreOnChange" X="350" Y="75" Note=""/>
         <Element ComponentName="XmlFileSerializer" X="475" Y="300" Note=""/>
+        <Element ComponentName="AutoPersistenceRelativePath" X="925" Y="975" Note=""/>
+        <Element ComponentName="FilePathRelativePath" X="1175" Y="1100" Note=""/>
+        <Element ComponentName="RelativePathBase" X="675" Y="1225" Note=""/>
+        <Element ComponentName="RelativePathParam" X="675" Y="1100" Note=""/>
     </PositionMap>
     <EmbeddedRegistries/>
 </Acf>

@@ -7,6 +7,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
 #include <QtCore/QTemporaryDir>
+#include <QtCore/QRegularExpression>
 
 // ACF includes
 #include <istd/CChangeNotifier.h>
@@ -122,8 +123,6 @@ int CAutoPersistenceTestRunner::CountDetectedFileChanges(const ilog::IMessageCon
 
 void CAutoPersistenceTestRunner::RestoreOnBeginStoreOnEndTest()
 {
-	QSKIP("To be checked");
-
 	QString filePath = CreateTestFilePath("RestoreOnBeginStoreOnEnd");
 	
 	// First run: Create object, modify it, and let it store on end
@@ -179,8 +178,6 @@ void CAutoPersistenceTestRunner::RestoreOnBeginStoreOnEndTest()
 
 void CAutoPersistenceTestRunner::StoreOnChangeTest()
 {
-	QSKIP("To be checked");
-
 	QString filePath = CreateTestFilePath("StoreOnChange");
 	
 	CAutoPersistenceTest test;
@@ -215,8 +212,6 @@ void CAutoPersistenceTestRunner::StoreOnChangeTest()
 
 void CAutoPersistenceTestRunner::StoreOnBeginTest()
 {
-	QSKIP("To be checked");
-
 	QString filePath = CreateTestFilePath("StoreOnBegin");
 	
 	// Ensure file doesn't exist
@@ -245,8 +240,6 @@ void CAutoPersistenceTestRunner::StoreOnBeginTest()
 
 void CAutoPersistenceTestRunner::StoreIntervalTest()
 {
-	QSKIP("To be checked");
-
 	QString filePath = CreateTestFilePath("StoreInterval");
 	
 	CAutoPersistenceTest test;
@@ -262,12 +255,13 @@ void CAutoPersistenceTestRunner::StoreIntervalTest()
 	// Set a value - with StoreInterval, it should not save immediately
 	selectionPtr->SetSelectedOptionIndex(4);
 	
-	// Wait less than the interval
-	QThread::msleep(500);
-	QCoreApplication::processEvents();
+	QVERIFY(!QFile::exists(filePath));
 
-	// Now file should exist
-	QVERIFY(QFile::exists(filePath));
+	// The file is stored by the timer (the interval is 1 s) in a worker thread:
+	QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(filePath), 5000);
+
+	// No temporary file of the store is left:
+	QTRY_COMPARE_WITH_TIMEOUT(QDir::temp().entryList(QStringList() << "StoreInterval_test.*.tmp*", QDir::Files), QStringList(), 5000);
 	
 	CleanupTestFile(filePath);
 }
@@ -275,8 +269,6 @@ void CAutoPersistenceTestRunner::StoreIntervalTest()
 
 void CAutoPersistenceTestRunner::AutoReloadTest()
 {
-	QSKIP("To be checked");
-
 	QString filePath = CreateTestFilePath("AutoReload");
 	
 	// First, create a file with some data
@@ -429,8 +421,6 @@ void CAutoPersistenceTestRunner::AutoReloadAfterOwnStoreTest()
 
 void CAutoPersistenceTestRunner::LockingTest()
 {
-	QSKIP("To be checked");
-
 	QString filePath = CreateTestFilePath("Locking");
 	
 	// Test with lock file attributes enabled
@@ -454,6 +444,133 @@ void CAutoPersistenceTestRunner::LockingTest()
 	QVERIFY(QFile::exists(filePath));
 	
 	CleanupTestFile(filePath);
+}
+
+
+void CAutoPersistenceTestRunner::RelativePathTest()
+{
+	// The file is in a folder other than the folder of the temporary files. A path relative to the file must be relative
+	// to its folder: stored relative to the folder of the temporary files, it moves at every store and load.
+	QTemporaryDir rootDir;
+	QVERIFY(rootDir.isValid());
+
+	const QString basePath = rootDir.path() + "/Company";
+	const QString settingsFolderPath = basePath + "/Product/Server";
+	const QString filePath = settingsFolderPath + "/Settings.xml";
+	const QString folderPath = basePath + "/Backups";
+	QVERIFY(QDir().mkpath(settingsFolderPath));
+
+	const QString expectedStoredPath = QDir(settingsFolderPath).relativeFilePath(folderPath);
+
+	for (int cycle = 0; cycle < 3; ++cycle){
+		CAutoPersistenceTest test;
+		test.EnsureAutoInitComponentsCreated();
+
+		ifile::IFileNameParam* basePathPtr = test.GetInterface<ifile::IFileNameParam>("RelativePathBase");
+		QVERIFY(basePathPtr != nullptr);
+		basePathPtr->SetPath(basePath);
+
+		ifile::IFileNameParam* folderPathPtr = test.GetInterface<ifile::IFileNameParam>("RelativePathParam");
+		QVERIFY(folderPathPtr != nullptr);
+
+		// The file is loaded, if it exists:
+		ifile::IFileNameParam* filePathPtr = test.GetInterface<ifile::IFileNameParam>("FilePathRelativePath");
+		QVERIFY(filePathPtr != nullptr);
+		filePathPtr->SetPath(filePath);
+
+		if (cycle == 0){
+			folderPathPtr->SetPath(folderPath);
+		}
+		else{
+			QCOMPARE(folderPathPtr->GetPath(), folderPath);
+
+			// Stored again by a change there and back:
+			folderPathPtr->SetPath(basePath + "/Other");
+			folderPathPtr->SetPath(folderPath);
+		}
+
+		QCOMPARE(ReadStoredPath(filePath), expectedStoredPath);
+		QCOMPARE(FindOtherFiles(filePath), QStringList());
+	}
+}
+
+
+void CAutoPersistenceTestRunner::StoreInTempFolderTest()
+{
+	// The file is in the folder of the temporary files: the store must not remove it (a temporary file of the same name
+	// in the same folder would be the file itself).
+	QString filePath = CreateTestFilePath("StoreInTempFolder");
+
+	{
+		CAutoPersistenceTest test;
+		test.EnsureAutoInitComponentsCreated();
+
+		ifile::IFileNameParam* basePathPtr = test.GetInterface<ifile::IFileNameParam>("RelativePathBase");
+		QVERIFY(basePathPtr != nullptr);
+		basePathPtr->SetPath(QDir::tempPath());
+
+		ifile::IFileNameParam* filePathPtr = test.GetInterface<ifile::IFileNameParam>("FilePathRelativePath");
+		QVERIFY(filePathPtr != nullptr);
+		filePathPtr->SetPath(filePath);
+
+		ifile::IFileNameParam* folderPathPtr = test.GetInterface<ifile::IFileNameParam>("RelativePathParam");
+		QVERIFY(folderPathPtr != nullptr);
+
+		folderPathPtr->SetPath(QDir::tempPath() + "/First");
+		QVERIFY(QFile::exists(filePath));
+
+		folderPathPtr->SetPath(QDir::tempPath() + "/Second");
+		QVERIFY(QFile::exists(filePath));
+	}
+
+	{
+		CAutoPersistenceTest test;
+		test.EnsureAutoInitComponentsCreated();
+
+		ifile::IFileNameParam* basePathPtr = test.GetInterface<ifile::IFileNameParam>("RelativePathBase");
+		QVERIFY(basePathPtr != nullptr);
+		basePathPtr->SetPath(QDir::tempPath());
+
+		ifile::IFileNameParam* filePathPtr = test.GetInterface<ifile::IFileNameParam>("FilePathRelativePath");
+		filePathPtr->SetPath(filePath);
+
+		ifile::IFileNameParam* folderPathPtr = test.GetInterface<ifile::IFileNameParam>("RelativePathParam");
+		QCOMPARE(folderPathPtr->GetPath(), QDir::tempPath() + "/Second");
+	}
+
+	CleanupTestFile(filePath);
+}
+
+
+QString CAutoPersistenceTestRunner::ReadStoredPath(const QString& filePath)
+{
+	QFile file(filePath);
+	if (!file.open(QIODevice::ReadOnly)){
+		return QString();
+	}
+
+	const QString contents = QString::fromUtf8(file.readAll());
+
+	// The path as an attribute or as an element, depending on the format of the archive:
+	const QRegularExpression pathExpression(R"re(Path(?:="([^"]*)"|>([^<]*)<))re");
+	const QRegularExpressionMatch match = pathExpression.match(contents);
+	if (!match.hasMatch()){
+		return QString();
+	}
+
+	return (match.captured(1).isEmpty() ? match.captured(2) : match.captured(1)).trimmed();
+}
+
+
+QStringList CAutoPersistenceTestRunner::FindOtherFiles(const QString& filePath)
+{
+	const QFileInfo fileInfo(filePath);
+
+	QStringList retVal = fileInfo.absoluteDir().entryList(QDir::Files);
+	retVal.removeAll(fileInfo.fileName());
+	retVal.removeAll(fileInfo.fileName() + ".lock");
+
+	return retVal;
 }
 
 

@@ -14,6 +14,14 @@
 #endif
 #include <QtCore/QTemporaryDir>
 #include <QtCore/QCryptographicHash>
+#include <QtCore/QThread>
+#include <QtCore/QUuid>
+
+#ifdef Q_OS_WIN
+	#include <windows.h>
+#else
+	#include <cstdio>
+#endif
 
 // ACF includes
 #include <istd/CSystem.h>
@@ -22,6 +30,63 @@
 
 namespace ifile
 {
+
+
+namespace
+{
+
+
+/**
+	Path of a temporary file for the store of the file: in its folder, with its extension. The serialization sees the
+	temporary file as the current file, so the paths stored relative to the document (e.g. ifile::CRelativeFileNameParamComp)
+	have to be relative to the folder of the file itself. The file can be replaced by the temporary file without a copy,
+	since both are on the same volume.
+*/
+QString CreateTemporaryFilePath(const QString& filePath)
+{
+	const QFileInfo fileInfo(filePath);
+	const QString uniqueId = QUuid::createUuid().toString(QUuid::Id128).left(8);
+
+	QString fileName = fileInfo.completeBaseName() + "." + uniqueId + ".tmp";
+	const QString suffix = fileInfo.suffix();
+	if (!suffix.isEmpty()){
+		fileName += "." + suffix;
+	}
+
+	return fileInfo.absoluteDir().filePath(fileName);
+}
+
+
+/**
+	Replace the file by the temporary file at once: a reader sees either the old or the new file, never none or a part.
+	A reader of the file can hold it open shortly, so the replacement is tried a few times.
+*/
+bool ReplaceFile(const QString& temporaryFilePath, const QString& filePath)
+{
+	const int attemptsCount = 10;
+	for (int attempt = 0; attempt < attemptsCount; ++attempt){
+		if (attempt > 0){
+			QThread::msleep(50);
+		}
+
+#ifdef Q_OS_WIN
+		const std::wstring sourcePath = QDir::toNativeSeparators(temporaryFilePath).toStdWString();
+		const std::wstring targetPath = QDir::toNativeSeparators(filePath).toStdWString();
+		if (::MoveFileExW(sourcePath.c_str(), targetPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0){
+			return true;
+		}
+#else
+		if (std::rename(QFile::encodeName(temporaryFilePath).constData(), QFile::encodeName(filePath).constData()) == 0){
+			return true;
+		}
+#endif
+	}
+
+	return false;
+}
+
+
+} // namespace
 
 
 // public methods
@@ -130,9 +195,16 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 
 		if (LockFile(filePath, true)){
 			if (m_loadSaveMutex.tryLock()){
+				// The temporary file is in the folder of the file, not in the folder of the temporary files: the paths in the file
+				// stored relative to it would be relative to another folder else, and the file would have to be copied over volumes.
 				QString tempFilePath;
 				if (!filePath.isEmpty()){
-					tempFilePath = QDir::tempPath() + "/" + QFileInfo(filePath).fileName();
+					const QDir targetDir = QFileInfo(filePath).absoluteDir();
+					if (!targetDir.exists() && !targetDir.mkpath(targetDir.absolutePath())){
+						SendErrorMessage(0, tr("Folder '%1' of the file could not be created").arg(targetDir.absolutePath()));
+					}
+
+					tempFilePath = CreateTemporaryFilePath(filePath);
 				}
 
 				int operationState = m_fileLoaderCompPtr->SaveToFile(object, tempFilePath);
@@ -150,14 +222,15 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 							m_knownFileDigest = storedDigest;
 						}
 
-						QString targetFolder = QFileInfo(filePath).absolutePath();
-						if (istd::CSystem::FileMove(tempFilePath, targetFolder, true)){
+						if (ReplaceFile(tempFilePath, filePath)){
 							m_isLoadedFromFile = true;
 
 							isFileReplaced = true;
 						}
 						else{
-							SendErrorMessage(0, tr("File could not be moved to the target location '%1'").arg(targetFolder));
+							QFile::remove(tempFilePath);
+
+							SendErrorMessage(0, tr("File '%1' could not be replaced").arg(filePath));
 
 							if (isFileWatched){
 								QMutexLocker digestLock(&m_knownFileDigestMutex);
@@ -167,6 +240,10 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 							retVal = false;
 						}
 					}
+				}
+				else if (!tempFilePath.isEmpty()){
+					// A part of the file can be written
+					QFile::remove(tempFilePath);
 				}
 
 				m_loadSaveMutex.unlock();
@@ -492,34 +569,10 @@ void CAutoPersistenceComp::CheckFileContents(const QString& path)
 		SendVerboseMessage(tr("Detected change of file %1").arg(path));
 	}
 
-	QString tempPath;
-
-#if QT_VERSION < 0x050000
-	tempPath = QDesktopServices::storageLocation(QDesktopServices::TempLocation);
-#else
-	tempPath = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-#endif
-
-	QString tempFileName = tempPath + "/" + QUuid::createUuid().toString() + "_" + QFileInfo(path).fileName();
-
-	if (LockFile(path, true)){
-		if (QFile::copy(path, tempFileName)){
-			UnlockFile();
-
-			QByteArray loadedDigest = CalculateFileDigest(tempFileName);
-
-			if (LoadObject(tempFileName)){
-				SetKnownFileDigest(loadedDigest);
-			}
-
-			QFile::remove(tempFileName);
-		}
-	}
-	else{
-		SendWarningMessage(0, tr("Locking %1 unsuccesful (secure load)").arg(path));
-	}
-
-	UnlockFile();
+	// The file itself is loaded, not a copy in the folder of the temporary files: the paths in the file stored relative to it
+	// would be taken relative to that folder else. The file is replaced at once by a store (see StoreObject), so it is never
+	// read incomplete; its digest is registered by the load.
+	LoadObject(path);
 }
 
 
