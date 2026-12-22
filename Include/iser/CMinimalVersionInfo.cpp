@@ -11,10 +11,8 @@ namespace iser
 
 
 CMinimalVersionInfo::CMinimalVersionInfo(const ISerializable* serializablePtr, bool addStandardIds)
-:	m_serializable(*serializablePtr)
+:	m_serializablePtr(serializablePtr)
 {
-	Q_ASSERT(serializablePtr != NULL);
-
 	if (addStandardIds){
 		AddId(AcfVersionId, "ACF Framework");
 	}
@@ -23,6 +21,10 @@ CMinimalVersionInfo::CMinimalVersionInfo(const ISerializable* serializablePtr, b
 
 bool CMinimalVersionInfo::AddId(int versionId, const QString& description)
 {
+	if (m_serializablePtr == nullptr){
+		return false;
+	}
+
 	Versions::ConstIterator iter = m_versions.constFind(versionId);
 	if (iter != m_versions.constEnd()){
 		return false;
@@ -31,7 +33,7 @@ bool CMinimalVersionInfo::AddId(int versionId, const QString& description)
 	Info& info = m_versions[versionId];
 
 	info.description = description;
-	info.version = m_serializable.GetMinimalVersion(versionId);
+	info.version = m_serializablePtr->GetMinimalVersion(versionId);
 
 	return true;
 }

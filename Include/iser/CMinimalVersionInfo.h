@@ -28,8 +28,9 @@ class CMinimalVersionInfo: virtual public IVersionInfo
 {
 public:
 	/**
-		Constructor with initialization of reference to iser::ISerializable and registring of standard ID's.
+		Constructor with initialization of pointer to iser::ISerializable and registring of standard ID's.
 		\param	serializablePtr	pointer to serializable parent object for which minimal needed version will be calculated.
+							It must outlive this object. If it is \c nullptr, no version is known and no ID can be registered.
 		\param	addStandardIds	if it is true, standard ID will be registered.
 	*/
 	CMinimalVersionInfo(const ISerializable* serializablePtr, bool addStandardIds = true);
@@ -59,7 +60,7 @@ private:
 
 	Versions m_versions;
 
-	const ISerializable& m_serializable;
+	const ISerializable* m_serializablePtr;
 };
 
 
