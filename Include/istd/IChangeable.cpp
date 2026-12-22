@@ -280,12 +280,15 @@ const IChangeable::ChangeSet IChangeable::s_delegatedChanges(CF_DELEGATED);
 
 bool AreObjectsEqual(const IChangeable* a, const IChangeable* b)
 {
+	if (a == b){
+		return true;
+	}
+
 	if (a && b){
 		return a->IsEqual(*b);
 	}
-	else{
-		return !a && !b;
-	}
+
+	return false;
 }
 
 
