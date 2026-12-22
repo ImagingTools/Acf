@@ -4,8 +4,10 @@
 
 // STL includes
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 
@@ -1488,6 +1490,75 @@ void CCompositeLockTest::testDestroy_LockInUseIsReported()
 	QVERIFY(unusedMessages.isEmpty());
 	QCOMPARE(ownedMessages.count(), 1);
 	QVERIFY(ownedMessages.first().contains(QStringLiteral("destroyed while a thread owns it")));
+}
+
+
+void CCompositeLockTest::testDestroy_NextOwnerCanDestroyTheReleasedLock()
+{
+	// The thread that takes the lock after another one can destroy it at once, as ~CCompositeComponent() does:
+	// the thread that has released the lock must not use it any more, even if it has not returned from Unlock() yet.
+	// The memory of the destroyed lock is filled with a pattern that is neither a valid state nor valid pointers:
+	// an Unlock() that reads the lock after the release takes a waiting thread for granted and crashes.
+	constexpr int roundCount = 300000;
+
+	alignas(icomp::CCompositeLock) unsigned char storage[sizeof(icomp::CCompositeLock)];
+	icomp::CCompositeLock* lockPtr = nullptr;
+
+	std::atomic<int> ownedRound(0);
+	std::atomic<int> releasedRound(0);
+	std::atomic<int> createdRound(0);
+
+	std::thread releasingThread([&](){
+		for (int round = 1; round <= roundCount; ++round){
+			while (createdRound.load() < round){
+				std::this_thread::yield();
+			}
+
+			lockPtr->Lock();
+			ownedRound.store(round);
+			lockPtr->Unlock();
+
+			releasedRound.store(round);
+		}
+	});
+
+	int changedCount = 0;
+	for (int round = 1; round <= roundCount; ++round){
+		lockPtr = new (storage) icomp::CCompositeLock;
+		createdRound.store(round);
+
+		while (ownedRound.load() < round){
+			std::this_thread::yield();
+		}
+
+		if ((round % 2) == 0){
+			lockPtr->Lock();
+		}
+		else{
+			while (!lockPtr->TryLockFor(0)){
+			}
+		}
+
+		lockPtr->Unlock();
+		lockPtr->~CCompositeLock();
+		std::memset(storage, 0x5a, sizeof(storage));
+
+		while (releasedRound.load() < round){
+			std::this_thread::yield();
+		}
+
+		for (unsigned char value : storage){
+			if (value != 0x5a){
+				++changedCount;
+
+				break;
+			}
+		}
+	}
+
+	releasingThread.join();
+
+	QCOMPARE(changedCount, 0);
 }
 
 

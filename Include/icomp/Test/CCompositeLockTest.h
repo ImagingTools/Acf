@@ -43,6 +43,7 @@ private Q_SLOTS:
 	void testExclusive_ThreadWithoutComponentIdIsNotLetIn();
 	void testExclusive_EnteredThreadIsReportedWhenItChangesTheComposite();
 	void testDestroy_LockInUseIsReported();
+	void testDestroy_NextOwnerCanDestroyTheReleasedLock();
 
 private:
 	/**
