@@ -50,10 +50,13 @@ namespace icomp
 
 	Setting the environment variable \c ACF_COMPOSITE_LOCK_HANDOVER to \c 0 turns the hand-over off.
 
-	A free lock and a lock owned by the calling thread are taken without any mutex. Only a thread that has to wait uses
+	A free lock and a lock owned by the calling thread are taken without any mutex. A thread that finds the lock taken
+	first tries again for some ten microseconds without sleeping. Only a thread that has to wait longer uses
 	the registry mutex, which keeps the state of the waiting threads of the process, and a thread that releases a lock
 	for which a thread waits (rarely also when a thread waits for another lock whose address has the same hash).
 	It is never held while the code of a component runs, and the messages are written after it is released.
+	A released lock wakes only the thread that has waited for it longest. Another thread can still be faster, the woken
+	thread waits again then.
 
 	Each binary that links this static library (an application and the DLLs of the packages) has its own registry.
 	A lock always uses the registry of the binary that constructed it, also when it is locked or unlocked by the code
@@ -197,6 +200,17 @@ private:
 		QByteArray wantedId;
 		bool isGranted = false;
 		bool isReported = false;
+
+		/**
+			The threads that wait longer have smaller numbers.
+		*/
+		quint64 waitNumber = 0;
+
+		/**
+			The thread waits here for the lock. It is woken with the registry mutex locked,
+			so the object exists until the waking thread is done.
+		*/
+		QWaitCondition condition;
 	};
 
 	struct Registry;
@@ -210,7 +224,26 @@ private:
 	static std::atomic<Registry*> s_registryPtr;
 
 	bool TryLockFast(Qt::HANDLE threadId);
+
+	/**
+		Tries to take the lock for a short time without sleeping: often the owner releases it earlier than
+		the thread could be put to sleep and woken again.
+	*/
+	bool TryLockSpinning(Qt::HANDLE threadId);
+
 	bool LockInternal(const QByteArray& wantedId, int timeoutMs);
+
+	/**
+		Wakes one thread that can take the released lock. It wakes the next one when it releases the lock itself.
+		The registry mutex is locked by the caller.
+	*/
+	static void WakeNextThread(const Registry& registry, const CCompositeLock* lockPtr);
+
+	/**
+		Wakes all threads that wait for the lock, also to check the circles again.
+		The registry mutex is locked by the caller.
+	*/
+	static void WakeAllThreads(const Registry& registry, const CCompositeLock* lockPtr);
 
 	/**
 		Checks whether the current or a suspended owner is creating the given subcomponent.
@@ -289,8 +322,6 @@ private:
 		Suspended owners, the last one is the one directly below the current owner. Guarded by the registry mutex.
 	*/
 	QList<Frame> m_suspended;
-
-	QWaitCondition m_condition;
 };
 
 

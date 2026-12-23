@@ -1649,6 +1649,102 @@ void CCompositeLockTest::testCircle_AnotherBranchAllowsHandover()
 }
 
 
+void CCompositeLockTest::testLock_WaitingThreadsAreWokenOneAfterAnother()
+{
+	// Only the thread that has waited longest is woken, and it has to wake the next one
+	const int threadsCount = 5;
+
+	icomp::CCompositeLock lock;
+	std::atomic<int> gotLock(0);
+	QList<int> order;
+	bool areWaiting = true;
+
+	lock.Lock();
+
+	std::vector<std::thread> threads;
+	for (int i = 0; i < threadsCount; ++i){
+		threads.emplace_back([&, i](){
+			// Some of the threads can give up, but none of them does
+			if (lock.TryLockFor((i % 2 == 0) ? -1 : s_longTimeoutMs)){
+				++gotLock;
+				order.append(i);
+
+				lock.Unlock();
+			}
+		});
+
+		areWaiting = areWaiting && icomp::CCompositeLockTestAccess::WaitForWaiters(lock, i + 1);
+	}
+
+	lock.Unlock();
+
+	for (std::thread& thread : threads){
+		thread.join();
+	}
+
+	QVERIFY(areWaiting);
+	QCOMPARE(gotLock.load(), threadsCount);
+
+	// A thread sleeps for sure when the next one is counted. The last one can still be about to try the lock again
+	order.removeOne(threadsCount - 1);
+	QCOMPARE(order, QList<int>() << 0 << 1 << 2 << 3);
+}
+
+
+void CCompositeLockTest::testLock_SuspendedOwnerIsNotWokenInsteadOfAnotherThread()
+{
+	// The owner of X waits for Y first, another thread waits for Y after it. The test thread owns Y and is let in to X
+	// above the owner. When it releases Y, the owner has waited longest, but it must not continue before the test thread
+	// has left X: the other thread has to be woken.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockY;
+	QSemaphore ownsX;
+	QSemaphore otherGotY;
+	bool ownerGotY = false;
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	lockY.Lock();
+
+	std::thread owner([&](){
+		icomp::CCompositeLock::CLocker x(lockX);
+		ownsX.release();
+
+		icomp::CCompositeLock::CLocker y(lockY);
+		ownerGotY = true;
+	});
+
+	ownsX.acquire();
+	const bool isOwnerWaiting = icomp::CCompositeLockTestAccess::WaitForWaiters(lockY, 1);
+
+	std::thread other([&](){
+		icomp::CCompositeLock::CLocker y(lockY);
+		otherGotY.release();
+	});
+
+	const bool areBothWaiting = icomp::CCompositeLockTestAccess::WaitForWaiters(lockY, 2);
+
+	const bool isLetIn = lockX.TryLockFor(s_longTimeoutMs, "x");
+	lockY.Unlock();
+
+	const bool isOtherWoken = otherGotY.tryAcquire(1, s_longTimeoutMs);
+
+	if (isLetIn){
+		lockX.Unlock();
+	}
+
+	owner.join();
+	other.join();
+
+	QVERIFY(isOwnerWaiting);
+	QVERIFY(areBothWaiting);
+	QVERIFY(isLetIn);
+	QVERIFY(isOtherWoken);
+	QVERIFY(ownerGotY);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+}
+
+
 I_ADD_TEST(CCompositeLockTest);
 
 
