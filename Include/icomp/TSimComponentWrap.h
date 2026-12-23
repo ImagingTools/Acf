@@ -35,7 +35,7 @@ public:
 		// reinitialization of the attribute and reference members run as for a living component.
 		// Otherwise ~TComponentWrap() would do it in a base class destructor, with virtual calls through
 		// virtual bases of a partially destroyed object (access violation with MSVC, see issue #294).
-		this->SetComponentContext(IComponentContextSharedPtr(), nullptr, false);
+		BaseClass::SetComponentContext(IComponentContextSharedPtr(), nullptr, false);
 
 		m_contextPtr.reset();
 	}
