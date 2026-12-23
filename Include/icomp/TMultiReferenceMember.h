@@ -29,6 +29,9 @@ namespace icomp
 	- The mutex protects the initialization phase
 	- Sequential consistency ensures all writes to m_components are visible to threads
 	  that observe m_isInitialized == true
+	- The mutex is not held while the components are got from the parent: that can wait for the lock of a composite,
+	  whose owner could need this member (lock-order inversion). Components got for an older initialization
+	  (see \c Init()) are not stored.
 */
 template <class Interface>
 class TMultiReferenceMember: public TMultiAttributeMember<CMultiReferenceAttribute>, public CInterfaceManipBase
@@ -78,6 +81,11 @@ private:
 
 	mutable std::atomic<bool> m_isInitialized;
 
+	/**
+		Incremented by each \c Init(), protected by the mutex.
+	*/
+	int m_generation;
+
 	mutable QRecursiveMutex m_mutex;
 };
 
@@ -87,7 +95,8 @@ private:
 template <class Interface>
 TMultiReferenceMember<Interface>::TMultiReferenceMember()
 	:m_definitionComponentPtr(NULL),
-	m_isInitialized(false)
+	m_isInitialized(false),
+	m_generation(0)
 {
 }
 
@@ -109,9 +118,11 @@ void TMultiReferenceMember<Interface>::Init(const IComponent* ownerPtr, const IR
 	// If we cleared data first, another thread might see m_isInitialized==true
 	// but access partially cleared or invalid data in m_components.
 	//
-	// The lock ensures no thread is in EnsureInitialized() during this operation.
+	// The lock ensures no thread changes the state in EnsureInitialized() during this operation.
+	// A thread that is getting the components without the lock does not store them, see m_generation.
 	m_isInitialized = false;
 	m_components.clear();
+	++m_generation;
 }
 
 
@@ -125,35 +136,55 @@ bool TMultiReferenceMember<Interface>::IsValid() const
 template <class Interface>
 bool TMultiReferenceMember<Interface>::EnsureInitialized() const
 {
-	if (!m_isInitialized){
+	while (!m_isInitialized){
 		QMutexLocker lock(&m_mutex);
 
-		if (!m_isInitialized && (m_definitionComponentPtr != NULL) && BaseClass::IsValid()) {
-			const ICompositeComponent* parentPtr = dynamic_cast<const ICompositeComponent*>(m_definitionComponentPtr->GetParentComponent());
-			if (parentPtr != NULL) {
-				int attributesCount = BaseClass::GetCount();
-
-				m_components.resize(attributesCount);
-
-				for (int i = 0; i < attributesCount; ++i) {
-					const QByteArray& componentId = BaseClass::operator[](i);
-
-					QByteArray baseId;
-					QByteArray subId;
-					BaseClass2::SplitId(componentId, baseId, subId);
-
-					IComponentSharedPtr componentPtr = parentPtr->GetSubcomponent(baseId);
-
-					m_components[i].componentPtr = componentPtr;
-					m_components[i].interfacePtr = BaseClass2::ExtractInterface<Interface>(componentPtr.get(), subId);
-				}
-
-				m_isInitialized = true;
-			}
-			else {
-				qCritical("Components are is defined, but definition component has no parent");
-			}
+		if (m_isInitialized || (m_definitionComponentPtr == NULL) || !BaseClass::IsValid()){
+			break;
 		}
+
+		const ICompositeComponent* parentPtr = dynamic_cast<const ICompositeComponent*>(m_definitionComponentPtr->GetParentComponent());
+		if (parentPtr == NULL){
+			qCritical("Components are is defined, but definition component has no parent");
+
+			break;
+		}
+
+		const int attributesCount = BaseClass::GetCount();
+
+		QVector<QByteArray> baseIds(attributesCount);
+		QVector<QByteArray> subIds(attributesCount);
+		for (int i = 0; i < attributesCount; ++i){
+			BaseClass2::SplitId(BaseClass::operator[](i), baseIds[i], subIds[i]);
+		}
+
+		const int generation = m_generation;
+
+		// Without the mutex: getting the components can wait for the lock of a composite,
+		// and the thread that holds it could need this member
+		lock.unlock();
+
+		Components components(attributesCount);
+		for (int i = 0; i < attributesCount; ++i){
+			components[i].componentPtr = parentPtr->GetSubcomponent(baseIds[i]);
+			components[i].interfacePtr = BaseClass2::ExtractInterface<Interface>(components[i].componentPtr.get(), subIds[i]);
+		}
+
+		lock.relock();
+
+		if (generation != m_generation){
+			// The member was initialized again in the meantime, the components belong to the old state
+			continue;
+		}
+
+		if (m_isInitialized){
+			// Another thread (or a recursive call of this one) was faster
+			break;
+		}
+
+		m_components = components;
+
+		m_isInitialized = true;
 	}
 
 	return m_isInitialized;
@@ -181,7 +212,8 @@ template <class Interface>
 TMultiReferenceMember<Interface>::TMultiReferenceMember(const TMultiReferenceMember& ptr)
 :	BaseClass(ptr),
 	m_definitionComponentPtr(ptr.m_definitionComponentPtr),
-	m_isInitialized(false)
+	m_isInitialized(false),
+	m_generation(0)
 {
 	// Thread-safe copy: acquire lock on source object before copying
 	QMutexLocker lock(&ptr.m_mutex);

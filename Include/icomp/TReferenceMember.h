@@ -28,7 +28,9 @@ namespace icomp
 	- m_isInitialized is atomic with sequential consistency (default memory order)
 	- m_interfacePtr is atomic
 	- Once m_isInitialized is true, no further modifications occur to the cached data
-	- The mutex protects the initialization phase
+	- The mutex protects the state of the member, but it is not held while the component is got from the parent:
+	  that can wait for the lock of a composite, whose owner could need this member (lock-order inversion).
+	  A component got for an older initialization (see \c Init()) is not stored.
 */
 template <class Interface>
 class TReferenceMember:
@@ -76,6 +78,11 @@ private:
 	mutable std::atomic<Interface*> m_interfacePtr;
 	mutable std::atomic<bool> m_isInitialized;
 
+	/**
+		Incremented by each \c Init(), protected by the mutex.
+	*/
+	int m_generation;
+
 	mutable QRecursiveMutex m_mutex;
 };
 
@@ -86,7 +93,8 @@ template <class Interface>
 TReferenceMember<Interface>::TReferenceMember()
 	:m_definitionComponentPtr(NULL),
 	m_isInitialized(false),
-	m_interfacePtr(nullptr)
+	m_interfacePtr(nullptr),
+	m_generation(0)
 {
 }
 
@@ -108,10 +116,12 @@ void TReferenceMember<Interface>::Init(const IComponent* ownerPtr, const IRealAt
 	// If we cleared pointers first, another thread might see m_isInitialized==true
 	// but access nullptr pointers, causing a crash.
 	//
-	// The lock ensures no thread is in EnsureInitialized() during this operation.
+	// The lock ensures no thread changes the state in EnsureInitialized() during this operation.
+	// A thread that is getting the component without the lock does not store it, see m_generation.
 	m_isInitialized = false;
 	m_interfacePtr = nullptr;
 	m_componentPtr.reset();
+	++m_generation;
 }
 
 
@@ -125,29 +135,54 @@ bool TReferenceMember<Interface>::IsValid() const
 template <class Interface>
 bool TReferenceMember<Interface>::EnsureInitialized() const
 {
-	if (!m_isInitialized){
+	while (!m_isInitialized){
 		QMutexLocker lock(&m_mutex);
 
-		if (!m_isInitialized && (m_definitionComponentPtr != NULL) && BaseClass::IsValid()) {
-			const ICompositeComponent* parentPtr = dynamic_cast<const ICompositeComponent*>(m_definitionComponentPtr->GetParentComponent());
-			if (parentPtr != NULL) {
-				const QByteArray& componentId = BaseClass::operator*();
-
-				QByteArray baseId;
-				QByteArray subId;
-				BaseClass2::SplitId(componentId, baseId, subId);
-
-				m_componentPtr = parentPtr->GetSubcomponent(baseId);
-				if (m_componentPtr != nullptr) {
-					m_interfacePtr = BaseClass2::ExtractInterface<Interface>(m_componentPtr.get(), subId);
-
-					m_isInitialized = true;
-				}
-				else {
-					qCritical("Component %s is defined, but definition component has no parent", BaseClass::operator*().constData());
-				}
-			}
+		if (m_isInitialized || (m_definitionComponentPtr == NULL) || !BaseClass::IsValid()){
+			break;
 		}
+
+		const ICompositeComponent* parentPtr = dynamic_cast<const ICompositeComponent*>(m_definitionComponentPtr->GetParentComponent());
+		if (parentPtr == NULL){
+			break;
+		}
+
+		const QByteArray componentId = BaseClass::operator*();
+
+		QByteArray baseId;
+		QByteArray subId;
+		BaseClass2::SplitId(componentId, baseId, subId);
+
+		const int generation = m_generation;
+
+		// Without the mutex: getting the component can wait for the lock of a composite,
+		// and the thread that holds it could need this member
+		lock.unlock();
+
+		IComponentSharedPtr componentPtr = parentPtr->GetSubcomponent(baseId);
+
+		lock.relock();
+
+		if (generation != m_generation){
+			// The member was initialized again in the meantime, the component belongs to the old state
+			continue;
+		}
+
+		if (m_isInitialized){
+			// Another thread (or a recursive call of this one) was faster
+			break;
+		}
+
+		if (componentPtr == nullptr){
+			qCritical("Component %s is defined, but definition component has no parent", componentId.constData());
+
+			break;
+		}
+
+		m_componentPtr = componentPtr;
+		m_interfacePtr = BaseClass2::ExtractInterface<Interface>(m_componentPtr.get(), subId);
+
+		m_isInitialized = true;
 	}
 
 	return (m_interfacePtr != NULL);
@@ -181,7 +216,8 @@ TReferenceMember<Interface>::TReferenceMember(const TReferenceMember& ptr)
 :	BaseClass(ptr),
 	m_definitionComponentPtr(ptr.m_definitionComponentPtr),
 	m_interfacePtr(nullptr),
-	m_isInitialized(false)
+	m_isInitialized(false),
+	m_generation(0)
 {
 	// Thread-safe copy: acquire lock on source object before copying
 	QMutexLocker lock(&ptr.m_mutex);
