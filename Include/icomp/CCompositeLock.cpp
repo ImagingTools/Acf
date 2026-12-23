@@ -264,6 +264,22 @@ bool CCompositeLock::IsCreatedBySuspendedOwner(const QByteArray& componentId) co
 }
 
 
+bool CCompositeLock::IsAboveSuspendedOwner() const
+{
+	Q_ASSERT(m_owner.load(std::memory_order_relaxed) == QThread::currentThreadId());
+
+	return m_isHandover;
+}
+
+
+bool CCompositeLock::IsOutermostScope() const
+{
+	Q_ASSERT(m_owner.load(std::memory_order_relaxed) == QThread::currentThreadId());
+
+	return (m_depth == 1) && !m_isHandover;
+}
+
+
 int CCompositeLock::GetHandoverCount()
 {
 	return GetRegistry().handoverCount.loadRelaxed();
@@ -718,8 +734,7 @@ void CCompositeLock::BeginExclusive()
 
 	// The scope only keeps other threads out. A thread that entered the lock above a suspended owner changes
 	// the composite while the suspended owner is inside it, creating its subcomponents. Without the hand-over this
-	// thread would have waited until the owner left (forever in a circle). The change cannot be deferred here, so it
-	// is reported, once for the outermost scope
+	// thread would have waited until the owner left (forever in a circle). It is reported, once for the outermost scope
 	if (!m_isHandover || (m_exclusiveDepth > 1)){
 		return;
 	}

@@ -184,6 +184,13 @@ void CTestComposition::CreateComposites()
 }
 
 
+void CTestComposition::Deinitialize()
+{
+	m_rootContextPtr.reset();
+	m_rootPtr->SetComponentContext(icomp::IComponentContextSharedPtr(), nullptr, false);
+}
+
+
 icomp::CCompositeComponent& CTestComposition::GetComposite(const QByteArray& compositeId) const
 {
 	return dynamic_cast<icomp::CCompositeComponent&>(*m_rootPtr->GetSubcomponent(compositeId));

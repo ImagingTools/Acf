@@ -19,6 +19,9 @@ private Q_SLOTS:
 	void testHandover_ReferencesOfBothCompositesAreResolved();
 	void testHandover_ComponentBeingCreatedByTheSuspendedThreadIsRejected();
 	void testExclusive_CompositeBeingDeinitializedIsNotEntered();
+	void testDeferred_ContextIsTakenAwayAfterTheSuspendedOwnerHasFinished_data();
+	void testDeferred_ContextIsTakenAwayAfterTheSuspendedOwnerHasFinished();
+	void testDeferred_LastContextIsUsed();
 };
 
 

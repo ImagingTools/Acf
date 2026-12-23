@@ -11,6 +11,7 @@
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
 #include <QtCore/QSemaphore>
+#include <QtCore/QThread>
 
 // ACF includes
 #include <itest/CStandardTestExecutor.h>
@@ -267,6 +268,172 @@ void CCompositeComponentTest::testExclusive_CompositeBeingDeinitializedIsNotEnte
 	QVERIFY(isDCreated);
 	QVERIFY(!isCCreated);
 	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+}
+
+
+void CCompositeComponentTest::testDeferred_ContextIsTakenAwayAfterTheSuspendedOwnerHasFinished_data()
+{
+	QTest::addColumn<bool>("isWholeComposition");
+
+	QTest::newRow("one composite") << false;
+	QTest::newRow("whole composition") << true;
+}
+
+
+void CCompositeComponentTest::testDeferred_ContextIsTakenAwayAfterTheSuspendedOwnerHasFinished()
+{
+	QFETCH(bool, isWholeComposition);
+
+	// The first thread creates E of X, which needs D of Y. The second one creates F of Y, which needs C of X.
+	// The second thread is let in to X above the first one, and C takes the context of X away:
+	// alone, or together with all others. E is half created then, it must be finished before it is destroyed.
+	CTestComposition composition;
+	composition.AddNode("X/C");
+	composition.AddNode("X/E");
+	composition.AddNode("Y/D");
+	composition.AddNode("Y/F");
+	composition.SetReference("X/E", "Y/D");
+	composition.CreateComposites();
+
+	icomp::CCompositeComponent& compositeX = composition.GetComposite("X");
+	icomp::CCompositeComponent& compositeY = composition.GetComposite("Y");
+
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	bool isFirstWaiting = false;
+	bool isXActiveAfterChange = false;
+	QByteArray addressOfE;
+	Qt::HANDLE creatingThreadId = nullptr;
+	Qt::HANDLE destroyingThreadId = nullptr;
+
+	QMutex eventsMutex;
+	QList<QByteArray> eventsOfX;
+	auto addEvent = [&](const QByteArray& path, const QByteArray& event){
+		if (path.startsWith("X/")){
+			QMutexLocker locker(&eventsMutex);
+
+			eventsOfX.append(event + " " + path);
+		}
+	};
+
+	CTestNodeComp::SetHandlers(
+				[&](const QByteArray& path, const CTestNodeComp& node){
+		if (path == "X/E"){
+			firstOwns.release();
+			secondOwns.acquire();
+
+			node.GetReferencePath();
+
+			// The context of the component refers to the contexts of the composites
+			addressOfE = icomp::CComponentContext::GetHierarchyAddress(node.GetComponentContext().get());
+			creatingThreadId = QThread::currentThreadId();
+		}
+		else if (path == "Y/F"){
+			secondOwns.release();
+			firstOwns.acquire();
+
+			isFirstWaiting = icomp::CCompositeComponentTestAccess::WaitForWaiter(compositeY);
+
+			compositeX.GetSubcomponent("C");
+		}
+		else if (path == "X/C"){
+			if (isWholeComposition){
+				composition.Deinitialize();
+			}
+			else{
+				compositeX.SetComponentContext(icomp::IComponentContextSharedPtr(), nullptr, false);
+			}
+
+			isXActiveAfterChange = (compositeX.GetComponentContext() != nullptr);
+		}
+
+		addEvent(path, "created");
+	},
+				[&](const QByteArray& path, const CTestNodeComp& /*node*/){
+		if (path == "X/E"){
+			destroyingThreadId = QThread::currentThreadId();
+		}
+
+		addEvent(path, "destroyed");
+	});
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	const QStringList messages = RunThreads(
+				[&](){ composition.GetNode("X/E"); },
+				[&](){ compositeY.GetSubcomponent("F"); });
+
+	QVERIFY(isFirstWaiting);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QVERIFY(isXActiveAfterChange);
+	QCOMPARE(addressOfE, QByteArray("/X/E/"));
+	QCOMPARE(eventsOfX, QList<QByteArray>() << "created X/C" << "created X/E" << "destroyed X/C" << "destroyed X/E");
+	QVERIFY(creatingThreadId != nullptr);
+	QCOMPARE(destroyingThreadId, creatingThreadId);
+	QVERIFY(compositeX.GetComponentContext() == nullptr);
+	QVERIFY(messages.filter("changed as a whole").isEmpty());
+}
+
+
+void CCompositeComponentTest::testDeferred_LastContextIsUsed()
+{
+	// The context is taken away and set again by the thread that was let in: the composite stays as it is
+	CTestComposition composition;
+	composition.AddNode("X/C");
+	composition.AddNode("X/E");
+	composition.AddNode("Y/D");
+	composition.AddNode("Y/F");
+	composition.SetReference("X/E", "Y/D");
+	composition.CreateComposites();
+
+	icomp::CCompositeComponent& compositeX = composition.GetComposite("X");
+	icomp::CCompositeComponent& compositeY = composition.GetComposite("Y");
+
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	bool isFirstWaiting = false;
+	bool isDestroyed = false;
+
+	CTestNodeComp::SetHandlers(
+				[&](const QByteArray& path, const CTestNodeComp& node){
+		if (path == "X/E"){
+			firstOwns.release();
+			secondOwns.acquire();
+
+			node.GetReferencePath();
+		}
+		else if (path == "Y/F"){
+			secondOwns.release();
+			firstOwns.acquire();
+
+			isFirstWaiting = icomp::CCompositeComponentTestAccess::WaitForWaiter(compositeY);
+
+			compositeX.GetSubcomponent("C");
+		}
+		else if (path == "X/C"){
+			const icomp::IComponentContextSharedPtr contextPtr = compositeX.GetComponentContext();
+			const icomp::IComponent* parentPtr = compositeX.GetParentComponent();
+			const bool isParentOwner = (compositeX.GetParentComponent(true) != nullptr);
+
+			compositeX.SetComponentContext(icomp::IComponentContextSharedPtr(), nullptr, false);
+			compositeX.SetComponentContext(contextPtr, parentPtr, isParentOwner);
+		}
+	},
+				[&](const QByteArray& path, const CTestNodeComp& /*node*/){
+		isDestroyed = isDestroyed || path.startsWith("X/");
+	});
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	RunThreads(
+				[&](){ composition.GetNode("X/E"); },
+				[&](){ compositeY.GetSubcomponent("F"); });
+
+	QVERIFY(isFirstWaiting);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QVERIFY(!isDestroyed);
+	QVERIFY(compositeX.GetComponentContext() != nullptr);
+	QCOMPARE(composition.GetNode("X/E")->GetReferencePath(), QByteArray("Y/D"));
 }
 
 
