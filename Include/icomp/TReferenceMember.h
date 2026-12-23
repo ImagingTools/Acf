@@ -162,6 +162,9 @@ bool TReferenceMember<Interface>::EnsureInitialized() const
 		IComponentSharedPtr componentPtr = parentPtr->GetSubcomponent(baseId);
 		Interface* interfacePtr = BaseClass2::ExtractInterface<Interface>(componentPtr.get(), subId);
 
+		// The component can be missing only because another thread is creating it and waits for this one
+		const bool isProvisional = (interfacePtr == nullptr) && parentPtr->IsAccessRestricted();
+
 		lock.relock();
 
 		if (generation != m_generation){
@@ -171,6 +174,11 @@ bool TReferenceMember<Interface>::EnsureInitialized() const
 
 		if (m_isInitialized){
 			// Another thread (or a recursive call of this one) was faster
+			break;
+		}
+
+		if (isProvisional){
+			// It is looked for again at the next access
 			break;
 		}
 

@@ -4,6 +4,8 @@
 
 #include <icomp/IRegistry.h>
 #include <icomp/IComponentEnvironmentManager.h>
+#include <icomp/CFactoryAttribute.h>
+#include <icomp/CMultiFactoryAttribute.h>
 #include <icomp/TComponentWrap.h>
 #include <icomp/CCompositeComponent.h>
 
@@ -102,6 +104,13 @@ CCompositeComponentStaticInfo::CCompositeComponentStaticInfo(
 			continue;
 		}
 
+		if (elementInfoPtr->elementPtr.IsValid()){
+			const iattr::IAttributesProvider::AttributeIds elementAttributeIds = elementInfoPtr->elementPtr->GetAttributeIds();
+			for (const QByteArray& attributeId : elementAttributeIds){
+				CollectSubcomponentReferences(elementId, elementInfoPtr->elementPtr->GetAttribute(attributeId));
+			}
+		}
+
 		const IComponentStaticInfo* subMetaInfoPtr = NULL;
 		
 		QByteArray packageId = elementInfoPtr->address.GetPackageId();
@@ -167,6 +176,12 @@ CCompositeComponentStaticInfo::CCompositeComponentStaticInfo(
 const IRegistry& CCompositeComponentStaticInfo::GetRegistry() const
 {
 	return m_registry;
+}
+
+
+const CCompositeComponentStaticInfo::SubcomponentReferences& CCompositeComponentStaticInfo::GetSubcomponentReferences() const
+{
+	return m_subcomponentReferences;
 }
 
 
@@ -240,6 +255,35 @@ const IRegistry::ElementInfo* CCompositeComponentStaticInfo::GetElementInfoFromR
 	}
 
 	return NULL;
+}
+
+
+// private methods
+
+void CCompositeComponentStaticInfo::CollectSubcomponentReferences(const QByteArray& elementId, const iser::IObject* attributePtr)
+{
+	auto addReference = [this, &elementId](const QByteArray& referenceId){
+		QByteArray baseId;
+		QByteArray subId;
+		istd::CIdManipBase::SplitId(referenceId, baseId, subId);
+
+		if (!baseId.isEmpty() && (baseId != elementId)){
+			m_subcomponentReferences[elementId].insert(baseId);
+		}
+	};
+
+	// A factory is derived from a reference, but it creates a new component each time
+	const CReferenceAttribute* referencePtr = dynamic_cast<const CReferenceAttribute*>(attributePtr);
+	if ((referencePtr != NULL) && (dynamic_cast<const CFactoryAttribute*>(attributePtr) == NULL)){
+		addReference(referencePtr->GetValue());
+	}
+
+	const CMultiReferenceAttribute* multiReferencePtr = dynamic_cast<const CMultiReferenceAttribute*>(attributePtr);
+	if ((multiReferencePtr != NULL) && (dynamic_cast<const CMultiFactoryAttribute*>(attributePtr) == NULL)){
+		for (int i = 0; i < multiReferencePtr->GetValuesCount(); ++i){
+			addReference(multiReferencePtr->GetValueAt(i));
+		}
+	}
 }
 
 
