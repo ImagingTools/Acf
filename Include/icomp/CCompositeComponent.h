@@ -76,6 +76,8 @@ protected:
 				bool isOwned) const;
 
 private:
+	friend class CCompositeComponentTestAccess;
+
 	struct ComponentInfo;
 
 	bool InitializeSubcomponentInfo(
