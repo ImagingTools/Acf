@@ -28,8 +28,8 @@ namespace icomp
 	- m_isInitialized is atomic with sequential consistency (default memory order)
 	- m_interfacePtr is atomic
 	- Once m_isInitialized is true, no further modifications occur to the cached data
-	- The mutex protects the state of the member, but it is not held while the component is got from the parent:
-	  that can wait for the lock of a composite, whose owner could need this member (lock-order inversion).
+	- Both component and interface lookup run outside the member mutex. Either can wait for a composite
+	  whose owner needs this member (lock-order inversion).
 	  A component got for an older initialization (see \c Init()) is not stored.
 */
 template <class Interface>
@@ -155,11 +155,12 @@ bool TReferenceMember<Interface>::EnsureInitialized() const
 
 		const int generation = m_generation;
 
-		// Without the mutex: getting the component can wait for the lock of a composite,
-		// and the thread that holds it could need this member
+		// An exported interface can call GetSubcomponent() again on a nested composite.
+		// Keep the member mutex released until both lookups have finished.
 		lock.unlock();
 
 		IComponentSharedPtr componentPtr = parentPtr->GetSubcomponent(baseId);
+		Interface* interfacePtr = BaseClass2::ExtractInterface<Interface>(componentPtr.get(), subId);
 
 		lock.relock();
 
@@ -180,7 +181,7 @@ bool TReferenceMember<Interface>::EnsureInitialized() const
 		}
 
 		m_componentPtr = componentPtr;
-		m_interfacePtr = BaseClass2::ExtractInterface<Interface>(m_componentPtr.get(), subId);
+		m_interfacePtr = interfacePtr;
 
 		m_isInitialized = true;
 	}

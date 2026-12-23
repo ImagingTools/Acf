@@ -182,7 +182,7 @@ bool TMultiReferenceMember<Interface>::EnsureInitialized() const
 			break;
 		}
 
-		m_components = components;
+		m_components.swap(components);
 
 		m_isInitialized = true;
 	}
@@ -199,7 +199,8 @@ Interface* TMultiReferenceMember<Interface>::operator[](int index) const
 	if (EnsureInitialized()){
 		Q_ASSERT(index < int(m_components.size()));
 
-		return m_components[index].interfacePtr;
+		// A non-const access could detach the shared vector in concurrent readers.
+		return m_components.at(index).interfacePtr;
 	}
 
 	return NULL;

@@ -4,6 +4,7 @@
 
 // STL includes
 #include <atomic>
+#include <memory>
 #include <thread>
 
 // Qt includes
@@ -85,6 +86,23 @@ public:
 	mutable std::atomic<bool> wasReleased{false};
 	mutable std::atomic<int> callCount{0};
 
+	// Always release and join the worker before reporting a timeout to Qt Test.
+	template<class Resolve, class ConcurrentOperation>
+	bool RunWhileBlocked(Resolve resolve, ConcurrentOperation operation)
+	{
+		std::thread first(resolve);
+
+		const bool entered = isInside.tryAcquire(1, s_timeoutMs);
+		if (entered){
+			operation();
+		}
+
+		release.release();
+		first.join();
+
+		return entered && wasReleased;
+	}
+
 	// reimplemented (icomp::ICompositeComponent)
 	virtual icomp::IComponentSharedPtr GetSubcomponent(const QByteArray& componentId) const override
 	{
@@ -97,6 +115,19 @@ public:
 		}
 
 		return BaseClass::GetSubcomponent(componentId);
+	}
+};
+
+
+// A composite exporting an interface of its nested target.
+class CExportingUserComp: public CBlockingUserComp
+{
+public:
+	virtual void* GetInterface(const istd::CClassInfo& interfaceType, const QByteArray& subId) override
+	{
+		icomp::IComponentSharedPtr targetPtr = GetSubcomponent("Target");
+
+		return targetPtr ? targetPtr->GetInterface(interfaceType, subId) : nullptr;
 	}
 };
 
@@ -129,26 +160,41 @@ void CReferenceMemberTest::testReference_IsNotLockedWhileTheComponentIsGot()
 
 	// The first thread waits in GetSubcomponent() of the parent, the second one must be able to resolve
 	// the same reference meanwhile: with the mutex of the member held there it would wait for the first one
-	std::atomic<bool> isFirstResolved(false);
-	std::thread first([&](){
-		isFirstResolved = user.ResolveTarget();
-	});
+	bool isFirstResolved = false;
+	bool isSecondResolved = false;
+	QVERIFY(user.RunWhileBlocked(
+			[&](){ isFirstResolved = user.ResolveTarget(); },
+			[&](){ isSecondResolved = user.ResolveTarget(); }));
 
-	QVERIFY(user.isInside.tryAcquire(1, s_timeoutMs));
-
-	std::atomic<bool> isSecondResolved(false);
-	std::thread second([&](){
-		isSecondResolved = user.ResolveTarget();
-		user.release.release();
-	});
-
-	second.join();
-	first.join();
-
-	QVERIFY(user.wasReleased);
 	QVERIFY(isSecondResolved);
 	QVERIFY(isFirstResolved);
 	QCOMPARE(user.GetTarget(), dynamic_cast<istd::IChangeable*>(target.get()));
+}
+
+
+void CReferenceMemberTest::testReference_ExportedInterfaceIsResolvedWithoutMemberMutex()
+{
+	icomp::TSimSharedComponentPtr<CTargetComp> target;
+	target->InitComponent();
+
+	auto exporter = std::make_shared<CExportingUserComp>();
+	exporter->SetRef("Target", target);
+	exporter->InitComponent();
+
+	icomp::TSimSharedComponentPtr<CUserComp> user;
+	user->SetRef("Target", exporter);
+	user->InitComponent();
+
+	// The first lookup blocks inside GetInterface(). The second must resolve the same member
+	// before the first can leave the exporting composite.
+	istd::IChangeable* first = nullptr;
+	istd::IChangeable* second = nullptr;
+	QVERIFY(exporter->RunWhileBlocked(
+			[&](){ first = user->GetTarget(); },
+			[&](){ second = user->GetTarget(); }));
+
+	QCOMPARE(first, dynamic_cast<istd::IChangeable*>(target.get()));
+	QCOMPARE(second, first);
 }
 
 
@@ -161,23 +207,11 @@ void CReferenceMemberTest::testReference_ReinitializationDuringResolutionIsNotBl
 	user.SetRef("Target", target);
 	user.InitComponent();
 
-	std::thread resolver([&](){
-		user.ResolveTarget();
-	});
+	// Reinitialization must proceed while the old lookup is blocked. Its result must be discarded.
+	QVERIFY(user.RunWhileBlocked(
+			[&](){ user.ResolveTarget(); },
+			[&](){ user.SetComponentContext(icomp::IComponentContextSharedPtr(), nullptr, false); }));
 
-	QVERIFY(user.isInside.tryAcquire(1, s_timeoutMs));
-
-	// The context is removed while the reference is being resolved: the members are initialized again,
-	// which must not wait for the resolution. The component got before is not stored, the resolution is repeated.
-	std::thread remover([&](){
-		user.SetComponentContext(icomp::IComponentContextSharedPtr(), nullptr, false);
-		user.release.release();
-	});
-
-	remover.join();
-	resolver.join();
-
-	QVERIFY(user.wasReleased);
 	QCOMPARE(user.callCount.load(), 2);
 }
 
@@ -194,23 +228,12 @@ void CReferenceMemberTest::testMultiReference_IsNotLockedWhileTheComponentsAreGo
 	user.InsertMultiRef("Targets", target2);
 	user.InitComponent();
 
-	std::atomic<bool> isFirstResolved(false);
-	std::thread first([&](){
-		isFirstResolved = user.ResolveTargets();
-	});
+	bool isFirstResolved = false;
+	bool isSecondResolved = false;
+	QVERIFY(user.RunWhileBlocked(
+			[&](){ isFirstResolved = user.ResolveTargets(); },
+			[&](){ isSecondResolved = user.ResolveTargets(); }));
 
-	QVERIFY(user.isInside.tryAcquire(1, s_timeoutMs));
-
-	std::atomic<bool> isSecondResolved(false);
-	std::thread second([&](){
-		isSecondResolved = user.ResolveTargets();
-		user.release.release();
-	});
-
-	second.join();
-	first.join();
-
-	QVERIFY(user.wasReleased);
 	QVERIFY(isSecondResolved);
 	QVERIFY(isFirstResolved);
 	QCOMPARE(user.GetTargetAt(0), dynamic_cast<istd::IChangeable*>(target1.get()));

@@ -44,6 +44,7 @@ private Q_SLOTS:
 	void testExclusive_EnteredThreadIsReportedWhenItChangesTheComposite();
 	void testDestroy_LockInUseIsReported();
 	void testDestroy_NextOwnerCanDestroyTheReleasedLock();
+	void testCircle_AnotherBranchAllowsHandover();
 
 private:
 	/**
