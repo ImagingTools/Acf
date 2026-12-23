@@ -51,8 +51,9 @@ namespace icomp
 	Setting the environment variable \c ACF_COMPOSITE_LOCK_HANDOVER to \c 0 turns the hand-over off.
 
 	A free lock and a lock owned by the calling thread are taken without any mutex. Only a thread that has to wait uses
-	the registry mutex, which keeps the state of the waiting threads of the process. It is never held while the code
-	of a component runs, and the messages are written after it is released.
+	the registry mutex, which keeps the state of the waiting threads of the process, and a thread that releases a lock
+	for which a thread waits (rarely also when a thread waits for another lock whose address has the same hash).
+	It is never held while the code of a component runs, and the messages are written after it is released.
 
 	Each binary that links this static library (an application and the DLLs of the packages) has its own registry.
 	A lock always uses the registry of the binary that constructed it, also when it is locked or unlocked by the code
