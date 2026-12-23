@@ -211,6 +211,137 @@ void CCompositeComponentTest::testHandover_ComponentBeingCreatedByTheSuspendedTh
 }
 
 
+void CCompositeComponentTest::testHandover_ThreadThatNeedsNoUnfinishedComponentIsPreferred()
+{
+	// F of Y needs P of X, P needs S, S needs E, and E needs D of Y: no circular dependency.
+	// The first thread creates E, the second one creates F and closes the circle. The second thread would be the first
+	// candidate, but S could not get E from it. If the first thread is let in to create D, everything is resolved.
+	CTestComposition composition;
+	composition.AddNode("X/E");
+	composition.AddNode("X/P");
+	composition.AddNode("X/S");
+	composition.AddNode("Y/D");
+	composition.AddNode("Y/F");
+	composition.SetReference("X/E", "Y/D");
+	composition.SetReference("X/S", "X/E");
+	composition.SetReferences("X/P", CTestComposition::Paths() << "X/S");
+	composition.SetReference("Y/F", "X/P");
+	composition.CreateComposites();
+
+	const icomp::CCompositeComponent& compositeY = composition.GetComposite("Y");
+
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	bool isFirstWaiting = false;
+	QByteArray referenceOfE;
+	QByteArray referenceOfF;
+	QByteArray referenceOfP;
+	QByteArray referenceOfS;
+
+	CTestNodeComp::SetHandlers([&](const QByteArray& path, const CTestNodeComp& node){
+		if (path == "X/E"){
+			firstOwns.release();
+			secondOwns.acquire();
+
+			referenceOfE = node.GetReferencePath();
+		}
+		else if (path == "Y/F"){
+			secondOwns.release();
+			firstOwns.acquire();
+
+			isFirstWaiting = icomp::CCompositeComponentTestAccess::WaitForWaiter(compositeY);
+
+			referenceOfF = node.GetReferencePath();
+		}
+		else if (path == "X/P"){
+			referenceOfP = node.GetReferencePathAt(0);
+		}
+		else if (path == "X/S"){
+			referenceOfS = node.GetReferencePath();
+		}
+	}, CTestNodeComp::Handler());
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	const QStringList messages = RunThreads(
+				[&](){ composition.GetNode("X/E"); },
+				[&](){ composition.GetNode("Y/F"); });
+
+	QVERIFY(isFirstWaiting);
+	QCOMPARE(referenceOfE, QByteArray("Y/D"));
+	QCOMPARE(referenceOfF, QByteArray("X/P"));
+	QCOMPARE(referenceOfP, QByteArray("X/S"));
+	QCOMPARE(referenceOfS, QByteArray("X/E"));
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QVERIFY2(messages.isEmpty(), qPrintable(messages.join('\n')));
+}
+
+
+void CCompositeComponentTest::testHandover_RejectedReferencesAreResolvedLater()
+{
+	// The second thread creates M of X while the first one is creating E of X. M needs E, and it needs K of Z, which
+	// needs the interface that X exports from E. Both are looked for during the creation and must not stay unresolved.
+	CTestComposition composition;
+	composition.AddNode("X/E");
+	composition.AddNode("X/H");
+	composition.AddNode("X/M");
+	composition.AddNode("Y/F");
+	composition.AddNode("Z/K");
+	composition.ExportInterface("X/E");
+	composition.SetReference("X/E", "Y/F");
+	composition.SetReference("Y/F", "X/M");
+	composition.SetReference("X/M", "Z/K");
+	composition.SetReferences("X/M", CTestComposition::Paths() << "X/E" << "X/H");
+	composition.SetReference("Z/K", "X");
+	composition.CreateComposites();
+
+	QSemaphore firstOwns;
+	QSemaphore secondOwns;
+	QByteArray referenceOfK = "not set";
+	QByteArray firstReferenceOfM = "not set";
+	QByteArray secondReferenceOfM = "not set";
+
+	CTestNodeComp::SetHandlers([&](const QByteArray& path, const CTestNodeComp& node){
+		if (path == "X/E"){
+			firstOwns.release();
+			secondOwns.acquire();
+
+			node.GetReferencePath();
+		}
+		else if (path == "Y/F"){
+			secondOwns.release();
+			firstOwns.acquire();
+
+			node.GetReferencePath();
+		}
+		else if (path == "X/M"){
+			node.GetReferencePath();
+
+			firstReferenceOfM = node.GetReferencePathAt(0);
+			secondReferenceOfM = node.GetReferencePathAt(1);
+		}
+		else if (path == "Z/K"){
+			referenceOfK = node.GetReferencePath();
+		}
+	}, CTestNodeComp::Handler());
+
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	RunThreads(
+				[&](){ composition.GetNode("X/E"); },
+				[&](){ composition.GetNode("Y/F"); });
+
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 1);
+	QCOMPARE(referenceOfK, QByteArray());
+	QCOMPARE(firstReferenceOfM, QByteArray());
+	QCOMPARE(secondReferenceOfM, QByteArray("X/H"));
+
+	QCOMPARE(composition.GetNode("Z/K")->GetReferencePath(), QByteArray("X/E"));
+	QCOMPARE(composition.GetNode("X/M")->GetReferencePathAt(0), QByteArray("X/E"));
+	QCOMPARE(composition.GetNode("X/M")->GetReferencePathAt(1), QByteArray("X/H"));
+}
+
+
 void CCompositeComponentTest::testExclusive_CompositeBeingDeinitializedIsNotEntered()
 {
 	// The first thread takes the context of X away, and E of X needs D of Y in OnComponentDestroyed().

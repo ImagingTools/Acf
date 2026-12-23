@@ -264,6 +264,32 @@ bool CCompositeLock::IsCreatedBySuspendedOwner(const QByteArray& componentId) co
 }
 
 
+bool CCompositeLock::IsThreadAboveSuspendedOwner() const
+{
+	const Qt::HANDLE threadId = QThread::currentThreadId();
+
+	QMutexLocker locker(&m_registryPtr->mutex);
+
+	for (const QList<CCompositeLock*>& lockPtrs : std::as_const(m_registryPtr->suspendedIn)){
+		for (const CCompositeLock* lockPtr : lockPtrs){
+			if (lockPtr->m_owner.load() == threadId){
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+
+void CCompositeLock::SetReferences(const References& references)
+{
+	Q_ASSERT(m_owner.load(std::memory_order_relaxed) == QThread::currentThreadId());
+
+	m_references = references;
+}
+
+
 int CCompositeLock::GetHandoverCount()
 {
 	return GetRegistry().handoverCount.loadRelaxed();
@@ -479,6 +505,35 @@ bool CCompositeLock::IsCreating(const QByteArray& componentId) const
 }
 
 
+bool CCompositeLock::IsReferencingCreated(const QByteArray& componentId) const
+{
+	QSet<QByteArray> visitedIds;
+	visitedIds.insert(componentId);
+
+	QList<QByteArray> pendingIds;
+	pendingIds.append(componentId);
+	while (!pendingIds.isEmpty()){
+		const auto referencesIter = m_references.constFind(pendingIds.takeLast());
+		if (referencesIter == m_references.cend()){
+			continue;
+		}
+
+		for (const QByteArray& referenceId : *referencesIter){
+			if (IsCreating(referenceId)){
+				return true;
+			}
+
+			if (!visitedIds.contains(referenceId)){
+				visitedIds.insert(referenceId);
+				pendingIds.append(referenceId);
+			}
+		}
+	}
+
+	return false;
+}
+
+
 bool CCompositeLock::IsExclusive() const
 {
 	if (m_exclusiveDepth > 0){
@@ -576,6 +631,25 @@ QList<Qt::HANDLE> CCompositeLock::FindCycleMembers(const Registry& registry, Qt:
 }
 
 
+bool CCompositeLock::CanBeLetIn(const Registry& registry, Qt::HANDLE threadId, const WaitInfo& info)
+{
+	// A thread that only waits to stop being a suspended owner has nothing to enter,
+	// and a suspended owner must not continue before the threads above it have left
+	if ((info.lockPtr == nullptr) || registry.suspendedIn.contains(threadId)){
+		return false;
+	}
+
+	// Only the access to a named subcomponent can be done above a suspended owner
+	if (info.wantedId.isEmpty() || (info.lockPtr->m_owner.load() == nullptr)){
+		return false;
+	}
+
+	// The component that is being created by a suspended owner must not be given out before it is finished,
+	// and nobody enters while an owner changes the composite as a whole
+	return !info.lockPtr->IsCreating(info.wantedId) && !info.lockPtr->IsExclusive();
+}
+
+
 void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QList<QByteArray>& messages)
 {
 	if (registry.isHandoverEnabled.loadRelaxed() == 0){
@@ -587,31 +661,30 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 	}
 
 	const QList<Qt::HANDLE> circle = FindCycleMembers(registry, threadId);
-	for (Qt::HANDLE candidateId : std::as_const(circle)){
+
+	// Prefer the first thread whose component can be created completely as far as the references are known.
+	// Without such a thread any other one is better than none: the reference may not be used during the creation
+	Qt::HANDLE candidateId = nullptr;
+	for (Qt::HANDLE circleId : std::as_const(circle)){
+		const WaitInfo& info = *registry.waiting.value(circleId);
+		if (!CanBeLetIn(registry, circleId, info)){
+			continue;
+		}
+
+		const bool isPreferred = !info.lockPtr->IsReferencingCreated(info.wantedId);
+		if (isPreferred || (candidateId == nullptr)){
+			candidateId = circleId;
+		}
+
+		if (isPreferred){
+			break;
+		}
+	}
+
+	if (candidateId != nullptr){
 		WaitInfo& info = *registry.waiting.value(candidateId);
-
-		// A thread that only waits to stop being a suspended owner has nothing to enter,
-		// and a suspended owner must not continue before the threads above it have left
-		if ((info.lockPtr == nullptr) || registry.suspendedIn.contains(candidateId)){
-			continue;
-		}
-
-		// Only the access to a named subcomponent can be done above a suspended owner
-		if (info.wantedId.isEmpty()){
-			continue;
-		}
-
 		CCompositeLock& lock = *info.lockPtr;
 		const Qt::HANDLE ownerId = lock.m_owner.load();
-		if (ownerId == nullptr){
-			continue;
-		}
-
-		// The component that is being created by a suspended owner must not be given out before it is finished,
-		// and nobody enters while an owner changes the composite as a whole
-		if (lock.IsCreating(info.wantedId) || lock.IsExclusive()){
-			continue;
-		}
 
 		QByteArray suspendedIds;
 		for (const Frame& frame : std::as_const(lock.m_suspended)){

@@ -12,6 +12,7 @@
 #include <istd/CClassInfo.h>
 #include <icomp/IComponentEnvironmentManager.h>
 #include <icomp/CBaseComponentStaticInfo.h>
+#include <icomp/CCompositeComponentStaticInfo.h>
 
 
 namespace icomp
@@ -223,6 +224,13 @@ void CCompositeComponent::OnSubcomponentDeleted(const IComponent* subcomponentPt
 }
 
 
+bool CCompositeComponent::IsAccessRestricted() const
+{
+	// Not only in this composite: the subcomponent can be missing in another one, which exports it or its interface
+	return m_lock.IsThreadAboveSuspendedOwner();
+}
+
+
 // reimplemented (icomp::IComponent)
 
 const icomp::IComponent* CCompositeComponent::GetParentComponent(bool ownerOnly) const
@@ -342,6 +350,13 @@ void CCompositeComponent::SetComponentContext(
 	m_autoInitComponentIds.clear();
 
 	const CCompositeComponentContext* compositeContextPtr = dynamic_cast<const CCompositeComponentContext*>(contextPtr.get());
+
+	const CCompositeComponentStaticInfo* staticInfoPtr = NULL;
+	if (compositeContextPtr != NULL){
+		staticInfoPtr = dynamic_cast<const CCompositeComponentStaticInfo*>(&compositeContextPtr->GetStaticInfo());
+	}
+	m_lock.SetReferences((staticInfoPtr != NULL) ? staticInfoPtr->GetSubcomponentReferences() : CCompositeLock::References());
+
 	if (compositeContextPtr != NULL){
 		m_contextPtr = contextPtr;
 

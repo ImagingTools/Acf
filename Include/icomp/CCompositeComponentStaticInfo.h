@@ -3,7 +3,9 @@
 
 
 // Qt includes
+#include <QtCore/QHash>
 #include <QtCore/QMap>
+#include <QtCore/QSet>
 
 // ACF includes
 #include <istd/TDelPtr.h>
@@ -29,7 +31,15 @@ public:
 				const icomp::IComponentEnvironmentManager& manager,
 				const IComponentStaticInfo* parentPtr = NULL);
 
+	/**
+		For each subcomponent the subcomponents of the same registry that its reference attributes point to.
+		The references that are defined by the composite (exported attributes) and the factories are not included.
+	*/
+	typedef QHash<QByteArray, QSet<QByteArray>> SubcomponentReferences;
+
 	const IRegistry& GetRegistry() const;
+
+	const SubcomponentReferences& GetSubcomponentReferences() const;
 
 	// reimplemented (icomp::IRealComponentStaticInfo)
 	virtual IComponentUniquePtr CreateComponent() const override;
@@ -71,6 +81,8 @@ protected:
 	};
 
 private:
+	void CollectSubcomponentReferences(const QByteArray& elementId, const iser::IObject* attributePtr);
+
 	typedef istd::TDelPtr<IAttributeStaticInfo> AttrMetaInfoPtr;
 	typedef QMap<const IAttributeStaticInfo*, AttrMetaInfoPtr> AttrReplacers;
 	AttrReplacers m_attrReplacers;
@@ -78,6 +90,8 @@ private:
 	typedef istd::TDelPtr<icomp::CCompositeComponentStaticInfo> ComponentInfoPtr;
 	typedef QMap<QByteArray, ComponentInfoPtr> EmbeddedComponentInfos;
 	mutable EmbeddedComponentInfos m_embeddedComponentInfos;
+
+	SubcomponentReferences m_subcomponentReferences;
 
 	QString m_description;
 	QString m_keywords;

@@ -77,6 +77,11 @@ private:
 
 
 	typedef QVector<Component> Components;
+
+	/**
+		Before \c m_isInitialized is set, it contains the components found so far, if some of them could only be missing
+		because another thread is creating them. It is protected by the mutex then.
+	*/
 	mutable Components m_components;
 
 	mutable std::atomic<bool> m_isInitialized;
@@ -160,15 +165,25 @@ bool TMultiReferenceMember<Interface>::EnsureInitialized() const
 
 		const int generation = m_generation;
 
+		Components components = m_components;
+		components.resize(attributesCount);
+
 		// Without the mutex: getting the components can wait for the lock of a composite,
 		// and the thread that holds it could need this member
 		lock.unlock();
 
-		Components components(attributesCount);
+		bool isComplete = true;
 		for (int i = 0; i < attributesCount; ++i){
-			components[i].componentPtr = parentPtr->GetSubcomponent(baseIds[i]);
-			components[i].interfacePtr = BaseClass2::ExtractInterface<Interface>(components[i].componentPtr.get(), subIds[i]);
+			if (components[i].interfacePtr == nullptr){
+				components[i].componentPtr = parentPtr->GetSubcomponent(baseIds[i]);
+				components[i].interfacePtr = BaseClass2::ExtractInterface<Interface>(components[i].componentPtr.get(), subIds[i]);
+			}
+
+			isComplete = isComplete && (components[i].interfacePtr != nullptr);
 		}
+
+		// A component can be missing only because another thread is creating it and waits for this one
+		const bool isProvisional = !isComplete && parentPtr->IsAccessRestricted();
 
 		lock.relock();
 
@@ -184,6 +199,11 @@ bool TMultiReferenceMember<Interface>::EnsureInitialized() const
 
 		m_components.swap(components);
 
+		if (isProvisional){
+			// The missing components are looked for again at the next access
+			return true;
+		}
+
 		m_isInitialized = true;
 	}
 
@@ -197,6 +217,12 @@ Interface* TMultiReferenceMember<Interface>::operator[](int index) const
 	Q_ASSERT(index >= 0);
 
 	if (EnsureInitialized()){
+		if (!m_isInitialized){
+			QMutexLocker lock(&m_mutex);
+
+			return (index < int(m_components.size())) ? m_components.at(index).interfacePtr : nullptr;
+		}
+
 		Q_ASSERT(index < int(m_components.size()));
 
 		// A non-const access could detach the shared vector in concurrent readers.

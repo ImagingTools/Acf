@@ -18,6 +18,8 @@ class CCompositeComponentTest: public QObject
 private Q_SLOTS:
 	void testHandover_ReferencesOfBothCompositesAreResolved();
 	void testHandover_ComponentBeingCreatedByTheSuspendedThreadIsRejected();
+	void testHandover_ThreadThatNeedsNoUnfinishedComponentIsPreferred();
+	void testHandover_RejectedReferencesAreResolvedLater();
 	void testExclusive_CompositeBeingDeinitializedIsNotEntered();
 };
 
