@@ -1374,6 +1374,8 @@ void CCompositeLockTest::testMessages_HandoverWarningIsWrittenAfterLeaving()
 	std::atomic<bool> isFirstInY(false);
 	std::atomic<bool> isSecondInX(false);
 
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
 	s_hasHandoverWarningHandlerLocked = false;
 	s_handoverWarningLockPtr = &lockZ;
 
@@ -1406,10 +1408,13 @@ void CCompositeLockTest::testMessages_HandoverWarningIsWrittenAfterLeaving()
 			// The second thread closes the circle, so it is let in
 			y.AwaitWait();
 
-			if (lockX.TryLockFor(s_longTimeoutMs, "x")){
-				isSecondInX = true;
-				lockX.Unlock();
-			}
+			isSecondInX = lockX.TryLockFor(s_longTimeoutMs, "x");
+		}
+
+		// Unlocking X calls the warning handler, which waits for Z. The restored first
+		// thread must now be allowed into Y for 'y' before it can release Z.
+		if (isSecondInX){
+			lockX.Unlock();
 		}
 
 		lockY.Unlock();
@@ -1429,6 +1434,7 @@ void CCompositeLockTest::testMessages_HandoverWarningIsWrittenAfterLeaving()
 	QVERIFY(isSecondInX);
 	QVERIFY(isFirstInY);
 	QVERIFY(s_hasHandoverWarningHandlerLocked);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 2);
 }
 
 
