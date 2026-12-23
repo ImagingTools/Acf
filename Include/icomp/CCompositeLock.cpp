@@ -3,6 +3,7 @@
 
 
 // STL includes
+#include <initializer_list>
 #include <utility>
 
 // Qt includes
@@ -22,8 +23,9 @@ namespace icomp
 
 struct CCompositeLock::Registry
 {
-	Registry()
-		:isHandoverEnabled(IsHandoverDisabledByEnvironment() ? 0 : 1)
+	explicit Registry(const void* creatorPtr)
+		:creatorPtr(creatorPtr),
+		isHandoverEnabled(IsHandoverDisabledByEnvironment() ? 0 : 1)
 	{
 	}
 
@@ -37,6 +39,11 @@ struct CCompositeLock::Registry
 
 		return isValid && (value == 0);
 	}
+
+	/**
+		Identifies the binary that created the registry: the address of its \c s_registryPtr.
+	*/
+	const void* const creatorPtr;
 
 	QMutex mutex;
 
@@ -126,7 +133,8 @@ CCompositeLock::CCreationScope::~CCreationScope()
 // public methods
 
 CCompositeLock::CCompositeLock()
-	// This code is linked into the binary that constructs the lock, so the lock uses the registry of that binary
+	// This code is linked into the binary that constructs the lock, so the lock gets the registry that binary uses.
+	// It is kept: the binary can take the registry of another one later, when a thread already waits for this lock
 	:m_registryPtr(&GetRegistry())
 {
 }
@@ -291,9 +299,57 @@ void CCompositeLock::SetHandoverEnabled(bool isEnabled)
 }
 
 
+bool CCompositeLock::ShareRegistry(UseRegistryFunc useRegistryFunc)
+{
+	Q_ASSERT(useRegistryFunc != nullptr);
+
+	return useRegistryFunc(&GetRegistry(), GetRegistryLayoutId());
+}
+
+
+bool CCompositeLock::UseRegistry(void* registryPtr, quint32 layoutId)
+{
+	// The members of the registry must not be read before the layout is checked
+	if ((registryPtr == nullptr) || (layoutId != GetRegistryLayoutId())){
+		return false;
+	}
+
+	Registry* const newRegistryPtr = static_cast<Registry*>(registryPtr);
+
+	Registry* currentPtr = s_registryPtr.load(std::memory_order_acquire);
+	while (currentPtr != newRegistryPtr){
+		// This binary shares the locks of the third one now, changing the registry would only move the border
+		if ((currentPtr != nullptr) && (currentPtr->creatorPtr != &s_registryPtr)){
+			return false;
+		}
+
+		// The own registry is not destroyed, the locks that already exist use it
+		if (s_registryPtr.compare_exchange_weak(currentPtr, newRegistryPtr, std::memory_order_acq_rel, std::memory_order_acquire)){
+			break;
+		}
+	}
+
+	return true;
+}
+
+
 // private methods
 
 std::atomic<CCompositeLock::Registry*> CCompositeLock::s_registryPtr{nullptr};
+
+
+quint32 CCompositeLock::GetRegistryLayoutId()
+{
+	// Increase it when the members of these classes or their meaning change and the sizes stay the same
+	const quint32 layoutVersion = 1;
+
+	quint32 retVal = layoutVersion;
+	for (const size_t size : {sizeof(Registry), sizeof(WaitInfo), sizeof(Frame), sizeof(CCompositeLock)}){
+		retVal = retVal * 1000003 + quint32(size);
+	}
+
+	return retVal;
+}
 
 
 CCompositeLock::Registry& CCompositeLock::GetRegistry()
@@ -302,7 +358,7 @@ CCompositeLock::Registry& CCompositeLock::GetRegistry()
 	if (registryPtr == nullptr){
 		// Several threads can get here at the same time, only the first published registry is used.
 		// It is never destroyed: a composite can be destroyed after the static objects of the process.
-		Registry* newRegistryPtr = new Registry;
+		Registry* newRegistryPtr = new Registry(&s_registryPtr);
 		if (s_registryPtr.compare_exchange_strong(registryPtr, newRegistryPtr, std::memory_order_acq_rel, std::memory_order_acquire)){
 			registryPtr = newRegistryPtr;
 		}

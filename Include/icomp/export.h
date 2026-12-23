@@ -9,6 +9,7 @@
 #include <icomp/TComponentRegistrator.h>
 #include <icomp/CComponentInfoRegistrator.h>
 #include <icomp/CPackageStaticInfo.h>
+#include <icomp/CCompositeLock.h>
 
 
 namespace icomp
@@ -32,6 +33,13 @@ namespace icomp
 	#define I_PACKAGE_EXPORT_FUNCTION_NAME "GetPackageInfo"
 #endif // !QT_NO_DEBUG
 
+/**
+	Function that lets the package use the registry of the composite locks of the binary that loads it,
+	see \c icomp::CCompositeLock::ShareRegistry().
+*/
+#define I_PACKAGE_USE_LOCK_REGISTRY_FUNCTION UseCompositeLockRegistry
+#define I_PACKAGE_USE_LOCK_REGISTRY_FUNCTION_NAME "UseCompositeLockRegistry"
+
 
 #ifdef I_STATIC_PACKAGE_INFO
 
@@ -52,6 +60,9 @@ namespace icomp
 	static icomp::CPackageStaticInfo packageInfo(description, keywords);\
 	extern "C" I_FUNCTION_EXPORT icomp::CPackageStaticInfo* I_PACKAGE_EXPORT_FUNCTION(){\
 		return &packageInfo;\
+	}\
+	extern "C" I_FUNCTION_EXPORT bool I_PACKAGE_USE_LOCK_REGISTRY_FUNCTION(void* registryPtr, quint32 layoutId){\
+		return icomp::CCompositeLock::UseRegistry(registryPtr, layoutId);\
 	}
 
 #ifdef I_EXTERN_COMPONENT_INFO
