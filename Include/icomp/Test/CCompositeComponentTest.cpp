@@ -41,6 +41,7 @@ void CollectingMessageHandler(QtMsgType type, const QMessageLogContext& /*contex
 
 /**
 	Runs both functions at the same time and returns the critical messages written meanwhile.
+	The handlers of the components are removed at the end.
 	The process is stopped if they do not finish: threads that wait for each other forever cannot be joined.
 */
 QStringList RunThreads(const std::function<void()>& firstFunction, const std::function<void()>& secondFunction)
@@ -68,6 +69,9 @@ QStringList RunThreads(const std::function<void()>& firstFunction, const std::fu
 
 	first.join();
 	second.join();
+
+	// They use the local variables of the test, which are destroyed before the components
+	CTestNodeComp::SetHandlers(CTestNodeComp::Handler(), CTestNodeComp::Handler());
 
 	return s_criticalMessages;
 }
