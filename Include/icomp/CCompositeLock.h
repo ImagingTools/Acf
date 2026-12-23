@@ -167,6 +167,8 @@ public:
 	static void SetHandoverEnabled(bool isEnabled);
 
 private:
+	friend class CCompositeLockTestAccess;
+
 	/**
 		Saved state of an owner that is suspended by a thread entering the lock above it.
 	*/
@@ -236,14 +238,9 @@ private:
 	static QList<Qt::HANDLE> GetBlockers(const Registry& registry, Qt::HANDLE threadId, const WaitInfo& info);
 
 	/**
-		Depth-first search for a path of the waiting threads from \c threadId back to \c startId.
+		All waiting threads mutually reachable with the requester, or an empty list if there is no cycle.
 	*/
-	static bool FindCircle(
-				const Registry& registry,
-				Qt::HANDLE startId,
-				Qt::HANDLE threadId,
-				QList<Qt::HANDLE>& path,
-				QSet<Qt::HANDLE>& visited);
+	static QList<Qt::HANDLE> FindCycleMembers(const Registry& registry, Qt::HANDLE startId);
 
 	void BeginCreation(const QByteArray& componentId);
 	void EndCreation();

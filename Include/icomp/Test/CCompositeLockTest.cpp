@@ -1562,6 +1562,93 @@ void CCompositeLockTest::testDestroy_NextOwnerCanDestroyTheReleasedLock()
 }
 
 
+namespace icomp
+{
+
+class CCompositeLockTestAccess
+{
+public:
+	static bool WaitForWaiters(const CCompositeLock& lock, int count)
+	{
+		QElapsedTimer timer;
+		timer.start();
+		while (lock.m_waitingCount.load() < count){
+			if (timer.elapsed() >= s_longTimeoutMs){
+				return false;
+			}
+			std::this_thread::yield();
+		}
+
+		return true;
+	}
+};
+
+} // namespace icomp
+
+
+void CCompositeLockTest::testCircle_AnotherBranchAllowsHandover()
+{
+	// A owns X and P and needs Y. B enters X above A, releases Y and then needs Y again.
+	// The test thread takes Y in between and needs P. Its direct circle with A is blocked
+	// by the creation of 'p' and A's suspension. Only the longer circle lets B enter Y.
+	icomp::CCompositeLock lockX;
+	icomp::CCompositeLock lockP;
+	icomp::CCompositeLock lockY;
+	QSemaphore ownsX;
+	QSemaphore ownsY;
+	QSemaphore releasedY;
+	QSemaphore retakenY;
+	const int handoverCount = icomp::CCompositeLock::GetHandoverCount();
+
+	std::thread owner([&](){
+		icomp::CCompositeLock::CLocker x(lockX);
+		icomp::CCompositeLock::CLocker p(lockP);
+		icomp::CCompositeLock::CCreationScope creation(lockP, "p");
+		ownsX.release();
+		ownsY.acquire();
+
+		icomp::CCompositeLock::CLocker y(lockY, "d");
+	});
+
+	std::thread borrower([&](){
+		bool entered;
+		{
+			icomp::CCompositeLock::CLocker y(lockY);
+			icomp::CCompositeLock::CCreationScope creation(lockY, "d");
+			ownsY.release();
+			ownsX.acquire();
+			entered = lockX.TryLockFor(s_longTimeoutMs, "x");
+		}
+		releasedY.release();
+		retakenY.acquire();
+
+		if (entered){
+			lockY.Lock("c");
+			lockY.Unlock();
+			lockX.Unlock();
+		}
+	});
+
+	releasedY.acquire();
+	lockY.Lock();
+	retakenY.release();
+
+	const bool bothWaiting = icomp::CCompositeLockTestAccess::WaitForWaiters(lockY, 2);
+	const bool entered = bothWaiting && lockP.TryLockFor(s_longTimeoutMs, "p");
+	if (entered){
+		lockP.Unlock();
+	}
+	lockY.Unlock();
+
+	borrower.join();
+	owner.join();
+
+	QVERIFY(bothWaiting);
+	QVERIFY(entered);
+	QCOMPARE(icomp::CCompositeLock::GetHandoverCount(), handoverCount + 3);
+}
+
+
 I_ADD_TEST(CCompositeLockTest);
 
 

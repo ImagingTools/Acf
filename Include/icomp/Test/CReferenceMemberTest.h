@@ -17,6 +17,7 @@ class CReferenceMemberTest: public QObject
 private Q_SLOTS:
 	void testReference_IsResolved();
 	void testReference_IsNotLockedWhileTheComponentIsGot();
+	void testReference_ExportedInterfaceIsResolvedWithoutMemberMutex();
 	void testReference_ReinitializationDuringResolutionIsNotBlocked();
 	void testMultiReference_IsNotLockedWhileTheComponentsAreGot();
 };

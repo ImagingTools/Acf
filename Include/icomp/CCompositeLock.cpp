@@ -520,36 +520,59 @@ QList<Qt::HANDLE> CCompositeLock::GetBlockers(const Registry& registry, Qt::HAND
 }
 
 
-bool CCompositeLock::FindCircle(
-			const Registry& registry,
-			Qt::HANDLE startId,
-			Qt::HANDLE threadId,
-			QList<Qt::HANDLE>& path,
-			QSet<Qt::HANDLE>& visited)
+QList<Qt::HANDLE> CCompositeLock::FindCycleMembers(const Registry& registry, Qt::HANDLE startId)
 {
-	const WaitInfo* infoPtr = registry.waiting.value(threadId);
-	if ((infoPtr == nullptr) || infoPtr->isGranted){
-		// The thread runs
-		return false;
-	}
-
-	path.append(threadId);
-	visited.insert(threadId);
-
-	const QList<Qt::HANDLE> blockers = GetBlockers(registry, threadId, *infoPtr);
-	for (Qt::HANDLE blockerId : blockers){
-		if (blockerId == startId){
-			return true;
+	// A suspended thread can wait both for its requested lock and for the threads above it.
+	// The first circle found may have no eligible request, while another one can make progress.
+	// Record the reverse edges of the reachable wait graph, visiting each thread only once.
+	QHash<Qt::HANDLE, QList<Qt::HANDLE>> waiters;
+	QList<Qt::HANDLE> reachable;
+	reachable.append(startId);
+	for (int i = 0; i < reachable.size(); ++i){
+		const Qt::HANDLE threadId = reachable.at(i);
+		const WaitInfo* infoPtr = registry.waiting.value(threadId);
+		if ((infoPtr == nullptr) || infoPtr->isGranted){
+			continue;
 		}
 
-		if (!visited.contains(blockerId) && FindCircle(registry, startId, blockerId, path, visited)){
-			return true;
+		const QList<Qt::HANDLE> blockers = GetBlockers(registry, threadId, *infoPtr);
+		for (Qt::HANDLE blockerId : blockers){
+			if ((blockerId != startId) && !waiters.contains(blockerId)){
+				reachable.append(blockerId);
+			}
+			waiters[blockerId].append(threadId);
 		}
 	}
 
-	path.removeLast();
+	if (!waiters.contains(startId)){
+		return {};
+	}
 
-	return false;
+	// Follow the reverse edges back from startId. Only threads in its strongly connected
+	// component can participate in a hand-over. A running owner has no outgoing wait edge.
+	QSet<Qt::HANDLE> members;
+	QList<Qt::HANDLE> pending;
+	pending.append(startId);
+	members.insert(startId);
+	while (!pending.isEmpty()){
+		const QList<Qt::HANDLE> predecessors = waiters.take(pending.takeLast());
+		for (Qt::HANDLE predecessor : predecessors){
+			if (!members.contains(predecessor)){
+				members.insert(predecessor);
+				pending.append(predecessor);
+			}
+		}
+	}
+
+	// Keep the requesting thread first, then its blockers in wait order.
+	QList<Qt::HANDLE> result;
+	for (Qt::HANDLE threadId : std::as_const(reachable)){
+		if (members.contains(threadId)){
+			result.append(threadId);
+		}
+	}
+
+	return result;
 }
 
 
@@ -559,13 +582,11 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 		return;
 	}
 
-	// The circle of the threads: each of them waits until the next one leaves a lock
-	QList<Qt::HANDLE> circle;
-	QSet<Qt::HANDLE> visited;
-	if (!FindCircle(registry, threadId, threadId, circle, visited)){
+	if (registry.waiting.size() < 2){
 		return;
 	}
 
+	const QList<Qt::HANDLE> circle = FindCycleMembers(registry, threadId);
 	for (Qt::HANDLE candidateId : std::as_const(circle)){
 		WaitInfo& info = *registry.waiting.value(candidateId);
 
