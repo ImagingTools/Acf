@@ -56,10 +56,22 @@ struct CCompositeLock::Registry
 	QWaitCondition suspendedCondition;
 
 	/**
-		Number of the threads in LockInternal(), for all the locks of the registry. A thread that has released a lock
-		can read it, but not a member of the lock: the lock can already be destroyed.
+		Counter of the threads in LockInternal() that wait for the locks with the given hash of the address.
+		A thread that has released a lock can read it, but not a member of the lock: the lock can already be destroyed.
+		The thread locks the mutex only if the counter of its lock is not zero, the waiting threads of the other locks
+		are rarely counted there too.
 	*/
-	std::atomic<int> waitingCount{0};
+	std::atomic<int>& GetWaitingCount(const CCompositeLock* lockPtr)
+	{
+		// The upper bits of the product depend on all bits of the address (Fibonacci hashing)
+		const quint64 hash = quint64(reinterpret_cast<quintptr>(lockPtr)) * Q_UINT64_C(0x9E3779B97F4A7C15);
+
+		return waitingCounts[hash >> (64 - s_waitingCountsBits)];
+	}
+
+	static constexpr int s_waitingCountsBits = 6;
+
+	std::atomic<int> waitingCounts[1 << s_waitingCountsBits] = {};
 
 	QAtomicInt handoverCount;
 	QAtomicInt isHandoverEnabled;
@@ -165,14 +177,17 @@ void CCompositeLock::Unlock()
 	Registry& registry = *m_registryPtr;
 
 	if (!m_isHandover){
-		// Sequentially consistent with the increment of waitingCount in LockInternal():
+		// Only the address of the lock is used, the counter is in the registry
+		std::atomic<int>& waitingCount = registry.GetWaitingCount(this);
+
+		// Sequentially consistent with the increment of the counter in LockInternal():
 		// either the waiting thread sees the free lock, or this thread sees the waiting one and wakes it
 		m_owner.store(nullptr);
 
 		// The next owner can destroy the lock from here on, e.g. ~CCompositeComponent() takes the lock to wait for the other
 		// threads. The members are used only if a thread waits for the lock: it cannot be destroyed then,
 		// and the waiting thread does not continue while the registry mutex is locked
-		if (registry.waitingCount.load() > 0){
+		if (waitingCount.load() > 0){
 			QMutexLocker locker(&registry.mutex);
 
 			for (const WaitInfo* infoPtr : std::as_const(registry.waiting)){
@@ -369,8 +384,10 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 		return true;
 	};
 
+	std::atomic<int>& waitingCount = registry.GetWaitingCount(this);
+
 	m_waitingCount.fetch_add(1);
-	registry.waitingCount.fetch_add(1);
+	waitingCount.fetch_add(1);
 
 	QElapsedTimer timer;
 	timer.start();
@@ -413,7 +430,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 		m_condition.wait(&registry.mutex, static_cast<unsigned long>(timeLeft));
 	}
 
-	registry.waitingCount.fetch_sub(1);
+	waitingCount.fetch_sub(1);
 	m_waitingCount.fetch_sub(1);
 
 	// A suspended owner must not continue before the threads that entered its locks above it have left them,
