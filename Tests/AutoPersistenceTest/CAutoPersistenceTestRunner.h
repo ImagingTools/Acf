@@ -28,10 +28,23 @@ private slots:
 	void AutoReloadAfterOwnStoreTest_data();
 	void AutoReloadAfterOwnStoreTest();
 	void LockingTest();
+	void StoreOnEndUnchangedObjectTest_data();
+	void StoreOnEndUnchangedObjectTest();
+	void StoreOnEndChangedObjectTest_data();
+	void StoreOnEndChangedObjectTest();
+	void StoreOnEndMissingFileTest_data();
+	void StoreOnEndMissingFileTest();
+	void StoreOnEndAfterFailedStoreTest_data();
+	void StoreOnEndAfterFailedStoreTest();
 
 	void cleanupTestCase();
 
 private:
+	/**
+		Both ways the persistence ends: by the shutdown status of the application or, without it, by its destruction.
+	*/
+	void AddStoreOnEndRows();
+
 	QString CreateTestFilePath(const QString& testName);
 	void CleanupTestFile(const QString& filePath);
 
