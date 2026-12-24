@@ -339,7 +339,7 @@ jobs:
           PROBLEMS=$(curl -sS \
             -H "Authorization: Bearer $TEAMCITY_TOKEN" \
             -H "Accept: application/json" \
-            "$TEAMCITY_URL/app/rest/builds/id:$BUILD_ID/problemOccurrences?fields=problemOccurrence(id,type,identity,details)" || echo '{}')
+            "$TEAMCITY_URL/app/rest/builds/id:$BUILD_ID/problemOccurrences?fields=count,problemOccurrence(id,type,identity,details)" || echo '{}')
 
           PROBLEM_COUNT=$(echo "$PROBLEMS" | jq -r '.count // 0')
           if [ "$PROBLEM_COUNT" -gt 0 ]; then
@@ -351,10 +351,11 @@ jobs:
 
           echo ""
           echo "🧪 Checking for test failures..."
+          # Only the locator filters by status. Its count is the page size, the default of 100 would cut a longer list.
           TESTS=$(curl -sS \
             -H "Authorization: Bearer $TEAMCITY_TOKEN" \
             -H "Accept: application/json" \
-            "$TEAMCITY_URL/app/rest/builds/id:$BUILD_ID/testOccurrences?status=FAILURE" || echo '{}')
+            "$TEAMCITY_URL/app/rest/testOccurrences?locator=build:(id:$BUILD_ID),status:FAILURE,count:10000&fields=count,testOccurrence(name,details)" || echo '{}')
 
           TEST_COUNT=$(echo "$TESTS" | jq -r '.count // 0')
           if [ "$TEST_COUNT" -gt 0 ]; then
