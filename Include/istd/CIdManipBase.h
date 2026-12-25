@@ -25,6 +25,7 @@ public:
 	static bool SplitId(const QByteArray& complexId, QByteArray& baseId, QByteArray& subId);
 	/**
 		Join base component ID and sub ID into composed component ID.
+		If one of them is empty, the result is the other one without a separator.
 	*/
 	static QByteArray JoinId(const QByteArray& baseId, const QByteArray& subId);
 };
