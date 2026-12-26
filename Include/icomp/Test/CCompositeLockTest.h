@@ -52,9 +52,11 @@ private:
 	/**
 		The circle of two locks as in a server start: the first thread owns the lock X and creates 'E' in it,
 		the second thread owns Y and creates 'C' in it. The first one needs 'D' of Y, the second one needs 'E' of X.
-		Returns the number of the threads that got the lock they waited for.
+		\param	isFirstThreadWaitingFirst	true, if the second thread closes the circle.
+		\param	firstTimeoutMs				timeout of the first thread, the second one waits long enough to get X after it.
+		\return	number of the threads that got the lock they waited for.
 	*/
-	int RunTwoLocksCircle(bool isFirstThreadWaitingFirst, int timeoutMs, QString& order);
+	int RunTwoLocksCircle(bool isFirstThreadWaitingFirst, int firstTimeoutMs, QString& order);
 };
 
 
