@@ -191,6 +191,7 @@ public:
 
 private:
 	friend class CCompositeLockTestAccess;
+	friend class CCompositeComponentTestAccess;
 
 	/**
 		Saved state of an owner that is suspended by a thread entering the lock above it.
