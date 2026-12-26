@@ -20,4 +20,5 @@ private Q_SLOTS:
 	void NormalizeTest();
 	void ScalarOperatorsTest();
 	void ComparisonOperatorsTest();
+	void HashTest();
 };

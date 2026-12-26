@@ -2,6 +2,9 @@
 #include <icmm/Test/CFastColorTest.h>
 
 
+// Qt includes
+#include <QtCore/QSet>
+
 // ACF includes
 #include <itest/CStandardTestExecutor.h>
 #include <icmm/CFastColor.h>
@@ -178,6 +181,26 @@ void CFastColorTest::ComparisonOperatorsTest()
 	// Colors of different sizes are not equal
 	icmm::CFastColor shorter{0.1, 0.2};
 	QVERIFY(color1 != shorter);
+}
+
+
+void CFastColorTest::HashTest()
+{
+	// Typical chart colors in 5% steps
+	const int stepsCount = 21;
+	int colorsCount = 0;
+	QSet<uint> hashes;
+	for (int c = 0; c < stepsCount; ++c){
+		for (int m = 0; m < stepsCount; ++m){
+			for (int y = 0; y < stepsCount; ++y){
+				hashes.insert(qHash(icmm::CFastColor{c * 0.05, m * 0.05, y * 0.05, 0.0}));
+				++colorsCount;
+			}
+		}
+	}
+
+	// A few collisions are fine
+	QVERIFY(hashes.size() > colorsCount * 0.99);
 }
 
 
