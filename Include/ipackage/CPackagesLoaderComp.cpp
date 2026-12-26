@@ -491,6 +491,17 @@ icomp::GetPackageInfoFunc CPackagesLoaderComp::GetPackageFunction(const QFileInf
 					MI_CANNOT_REGISTER,
 					QObject::tr("Cannot register package %1 (%2)").arg(fileInfo.fileName()).arg(library.errorString()));
 	}
+	else{
+		// The package is linked with its own copy of the lock code. This must be done before the package creates composites
+		icomp::CCompositeLock::UseRegistryFunc useRegistryPtr =
+					(icomp::CCompositeLock::UseRegistryFunc)library.resolve(I_PACKAGE_USE_LOCK_REGISTRY_FUNCTION_NAME);
+		if ((useRegistryPtr == NULL) || !icomp::CCompositeLock::ShareRegistry(useRegistryPtr)){
+			SendWarningMessage(
+						MI_CANNOT_SHARE_LOCK_REGISTRY,
+						QObject::tr("Package %1 does not share the registry of the composite locks: it was built with another version of ACF, or another module of the process has loaded it before. Threads that create components there and in other modules at the same time can wait for each other forever")
+									.arg(fileInfo.fileName()));
+		}
+	}
 
 	m_libraryToInfoFuncMap[absolutePath] = getInfoPtr;
 

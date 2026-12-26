@@ -55,12 +55,14 @@ namespace icomp
 	for which a thread waits (rarely also when a thread waits for another lock whose address has the same hash).
 	It is never held while the code of a component runs, and the messages are written after it is released.
 
-	Each binary that links this static library (an application and the DLLs of the packages) has its own registry.
-	A lock always uses the registry of the binary that constructed it, also when it is locked or unlocked by the code
-	of another binary: the waiting thread and the thread that wakes it use the same mutex, so no wake-up is lost.
-	A circle is found only among the locks of one registry, a circle through the locks of several binaries is not
-	resolved (the threads wait as with a recursive mutex). \c GetHandoverCount() and \c SetHandoverEnabled() concern
-	the registry of the calling binary.
+	Each binary that links this static library (an application and the DLLs of the packages) starts with its own registry.
+	A circle is found only among the locks of one registry, so the binary that loads a package hands its registry
+	to the package with \c ShareRegistry(). \c ipackage::CPackagesLoaderComp does it for each package before it uses
+	the package. A circle through the locks of binaries with different registries is not resolved, the threads wait
+	as with a recursive mutex.
+	A lock always uses the registry that its binary had when it constructed the lock, also when it is locked or unlocked
+	by the code of another binary: the waiting thread and the thread that wakes it use the same mutex, so no wake-up
+	is lost. \c GetHandoverCount() and \c SetHandoverEnabled() concern the registry that the calling binary uses.
 */
 class CCompositeLock
 {
@@ -156,15 +158,36 @@ public:
 	bool IsCreatedBySuspendedOwner(const QByteArray& componentId) const;
 
 	/**
-		Number of the hand-overs since the start of the process, in the locks constructed by the calling binary.
+		Number of the hand-overs since the start of the process, in the locks of the registry that the calling binary uses.
 	*/
 	static int GetHandoverCount();
 
 	/**
-		Turns the hand-over on or off for the locks constructed by the calling binary.
+		Turns the hand-over on or off for the locks of the registry that the calling binary uses.
 		It is on by default, \c ACF_COMPOSITE_LOCK_HANDOVER=0 turns it off.
 	*/
 	static void SetHandoverEnabled(bool isEnabled);
+
+	/**
+		Function of another binary that calls \c UseRegistry() there. Each package exports it, see \c I_EXPORT_PACKAGE.
+	*/
+	typedef bool (*UseRegistryFunc)(void* registryPtr, quint32 layoutId);
+
+	/**
+		Hands the registry of the calling binary to the binary of the given function.
+		It must be called before the other binary constructs its locks: the existing ones keep their registry.
+		\return	true, if both binaries use the same registry now.
+	*/
+	static bool ShareRegistry(UseRegistryFunc useRegistryFunc);
+
+	/**
+		Takes the registry of another binary for all locks that the calling binary constructs from now on.
+		It is not called directly, but by \c ShareRegistry() of the other binary.
+		\param	layoutId	describes the layout of the objects in the registry, both binaries access them.
+		\return	true, if the calling binary uses the given registry now. It keeps its registry, if the other binary was built
+				with another layout, or if it already uses the registry of a third binary.
+	*/
+	static bool UseRegistry(void* registryPtr, quint32 layoutId);
 
 private:
 	friend class CCompositeLockTestAccess;
@@ -203,9 +226,10 @@ private:
 	struct Registry;
 
 	static Registry& GetRegistry();
+	static quint32 GetRegistryLayoutId();
 
 	/**
-		The registry of the binary. It is published by an atomic pointer that is initialized at compile time,
+		The registry that the binary uses, its own or one of another binary. It is published by an atomic pointer that is initialized at compile time,
 		because the thread-safe initialization of the local statics is turned off for MSVC (/Zc:threadSafeInit-).
 	*/
 	static std::atomic<Registry*> s_registryPtr;
@@ -250,7 +274,7 @@ private:
 
 private:
 	/**
-		Registry of the binary that constructed the lock. All threads wait for the lock and are woken through its mutex,
+		Registry that the binary used when it constructed the lock. All threads wait for the lock and are woken through its mutex,
 		whichever binary runs the code that locks or unlocks it.
 	*/
 	Registry* const m_registryPtr;
