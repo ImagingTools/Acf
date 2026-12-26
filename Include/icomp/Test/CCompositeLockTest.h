@@ -23,6 +23,8 @@ private Q_SLOTS:
 	void testLock_ExcludesThreads();
 	void testLock_TimesOutWhileAnotherThreadOwnsIt();
 	void testLock_ReleasedLockIsTakenByAWaitingThread();
+	void testLock_WaitingThreadsAreWokenOneAfterAnother();
+	void testLock_SuspendedOwnerIsNotWokenInsteadOfAnotherThread();
 	void testCircle_TwoLocksAreResolvedWhenTheFirstThreadWaitsFirst();
 	void testCircle_TwoLocksAreResolvedWhenTheSecondThreadWaitsFirst();
 	void testCircle_ThreeLocksAreResolved();
