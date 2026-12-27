@@ -133,8 +133,12 @@ istdTest.file = ../../Include/istd/Test/QMake/istdTest.pro
 SUBDIRS += icompTest
 icompTest.file = ../../Include/icomp/Test/QMake/icompTest.pro
 
+SUBDIRS += ipackageTestPck
+ipackageTestPck.file = ../../Include/ipackage/Test/TestPck/QMake/ipackageTestPck.pro
+
 SUBDIRS += ipackageTest
 ipackageTest.file = ../../Include/ipackage/Test/QMake/ipackageTest.pro
+ipackageTest.depends = ipackageTestPck
 
 SUBDIRS += iserTest
 iserTest.file = ../../Include/iser/Test/QMake/iserTest.pro
