@@ -13,9 +13,37 @@
 #include <QtCore/QMutex>
 #include <QtCore/QMutexLocker>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
 
 namespace icomp
 {
+
+
+namespace
+{
+
+
+/**
+	Tells the processor that the thread waits actively.
+*/
+inline void PauseProcessor()
+{
+#if defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64))
+	_mm_pause();
+#elif defined(_MSC_VER) && (defined(_M_ARM) || defined(_M_ARM64))
+	__yield();
+#elif defined(__i386__) || defined(__x86_64__)
+	__builtin_ia32_pause();
+#elif defined(__arm__) || defined(__aarch64__)
+	__asm__ __volatile__("yield");
+#endif
+}
+
+
+} // namespace
 
 
 // Registry of the waiting threads and the guard of the state that the waiting threads share
@@ -23,7 +51,9 @@ namespace icomp
 struct CCompositeLock::Registry
 {
 	Registry()
-		:isHandoverEnabled(IsHandoverDisabledByEnvironment() ? 0 : 1)
+		:isHandoverEnabled(IsHandoverDisabledByEnvironment() ? 0 : 1),
+		// With a single processor the owner cannot release the lock while this thread tries to get it
+		spinCount((QThread::idealThreadCount() > 1) ? s_spinCount : 0)
 	{
 	}
 
@@ -75,6 +105,20 @@ struct CCompositeLock::Registry
 
 	QAtomicInt handoverCount;
 	QAtomicInt isHandoverEnabled;
+
+	/**
+		Number of the attempts of \c TryLockSpinning(), 0 with a single processor.
+		Putting a thread to sleep and waking it takes about as long as all attempts together, some ten microseconds.
+	*/
+	const int spinCount;
+
+	static constexpr int s_spinCount = 24;
+	static constexpr int s_maxPauseCount = 32;
+
+	/**
+		Number of the next waiting thread.
+	*/
+	quint64 nextWaitNumber = 0;
 };
 
 
@@ -190,13 +234,7 @@ void CCompositeLock::Unlock()
 		if (waitingCount.load() > 0){
 			QMutexLocker locker(&registry.mutex);
 
-			for (const WaitInfo* infoPtr : std::as_const(registry.waiting)){
-				if (infoPtr->lockPtr == this){
-					m_condition.wakeAll();
-
-					break;
-				}
-			}
+			WakeNextThread(registry, this);
 		}
 
 		return;
@@ -225,13 +263,13 @@ void CCompositeLock::Unlock()
 	}
 
 	registry.suspendedCondition.wakeAll();
-	m_condition.wakeAll();
+	WakeAllThreads(registry, this);
 
 	// The restored owner can take the lock it waits for, or be let in elsewhere again: a circle through that lock
 	// could not be resolved while it was suspended, so it has to be checked again
 	const WaitInfo* ownerInfoPtr = registry.waiting.value(frame.owner);
 	if ((ownerInfoPtr != nullptr) && (ownerInfoPtr->lockPtr != nullptr) && (ownerInfoPtr->lockPtr != this)){
-		ownerInfoPtr->lockPtr->m_condition.wakeAll();
+		WakeAllThreads(registry, ownerInfoPtr->lockPtr);
 	}
 
 	locker.unlock();
@@ -280,10 +318,8 @@ void CCompositeLock::SetHandoverEnabled(bool isEnabled)
 
 	if (isEnabled){
 		// The threads that already wait in a circle check it again
-		for (const WaitInfo* infoPtr : std::as_const(registry.waiting)){
-			if (infoPtr->lockPtr != nullptr){
-				infoPtr->lockPtr->m_condition.wakeAll();
-			}
+		for (WaitInfo* infoPtr : std::as_const(registry.waiting)){
+			infoPtr->condition.wakeAll();
 		}
 
 		registry.suspendedCondition.wakeAll();
@@ -338,12 +374,38 @@ bool CCompositeLock::TryLockFast(Qt::HANDLE threadId)
 }
 
 
+bool CCompositeLock::TryLockSpinning(Qt::HANDLE threadId)
+{
+	const int spinCount = m_registryPtr->spinCount;
+	int pauseCount = 1;
+	for (int i = 0; i < spinCount; ++i){
+		// The pauses get longer: each access of a waiting thread to the lock slows its owner down
+		for (int j = 0; j < pauseCount; ++j){
+			PauseProcessor();
+		}
+		pauseCount = qMin(2 * pauseCount, Registry::s_maxPauseCount);
+
+		// Reading the owner first costs the owner less than trying to change it
+		if ((m_owner.load(std::memory_order_relaxed) == nullptr) && TryLockFast(threadId)){
+			return true;
+		}
+	}
+
+	return false;
+}
+
+
 bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 {
 	// The waiting threads of this lock are only in the registry of the lock, so they are woken by any binary,
 	// and the locks of the circles found there are all locks of this registry
 	Registry& registry = *m_registryPtr;
 	const Qt::HANDLE threadId = QThread::currentThreadId();
+
+	// The thread is not registered as a waiting one yet, so it cannot be a suspended owner and may take the lock
+	if (TryLockSpinning(threadId)){
+		return true;
+	}
 
 	QMutexLocker locker(&registry.mutex);
 
@@ -352,6 +414,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 	WaitInfo info;
 	info.lockPtr = this;
 	info.wantedId = wantedId;
+	info.waitNumber = registry.nextWaitNumber++;
 
 	// A message handler that uses a composite can call this method while the outer call of the thread writes messages.
 	// The wait of the outer call is restored at the end.
@@ -415,7 +478,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 		}
 
 		if (timeoutMs < 0){
-			m_condition.wait(&registry.mutex);
+			info.condition.wait(&registry.mutex);
 
 			continue;
 		}
@@ -427,7 +490,7 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 			break;
 		}
 
-		m_condition.wait(&registry.mutex, static_cast<unsigned long>(timeLeft));
+		info.condition.wait(&registry.mutex, static_cast<unsigned long>(timeLeft));
 	}
 
 	waitingCount.fetch_sub(1);
@@ -456,6 +519,38 @@ bool CCompositeLock::LockInternal(const QByteArray& wantedId, int timeoutMs)
 	locker.unlock();
 
 	return retVal;
+}
+
+
+void CCompositeLock::WakeNextThread(const Registry& registry, const CCompositeLock* lockPtr)
+{
+	// A thread that does not take the lock must not be woken instead of another one: a suspended owner waits until
+	// it is restored, and the restoring thread wakes it then. If any thread is faster than the woken one, it wakes
+	// the next thread when it releases the lock. A thread that gives up because of its timeout has tried to take
+	// the lock before, with the registry mutex locked, so it does not lose the wake-up
+	WaitInfo* nextInfoPtr = nullptr;
+	for (auto iter = registry.waiting.cbegin(); iter != registry.waiting.cend(); ++iter){
+		WaitInfo* infoPtr = iter.value();
+		if (		(infoPtr->lockPtr == lockPtr) &&
+					((nextInfoPtr == nullptr) || (infoPtr->waitNumber < nextInfoPtr->waitNumber)) &&
+					!registry.suspendedIn.contains(iter.key())){
+			nextInfoPtr = infoPtr;
+		}
+	}
+
+	if (nextInfoPtr != nullptr){
+		nextInfoPtr->condition.wakeAll();
+	}
+}
+
+
+void CCompositeLock::WakeAllThreads(const Registry& registry, const CCompositeLock* lockPtr)
+{
+	for (WaitInfo* infoPtr : std::as_const(registry.waiting)){
+		if (infoPtr->lockPtr == lockPtr){
+			infoPtr->condition.wakeAll();
+		}
+	}
 }
 
 
@@ -643,8 +738,7 @@ void CCompositeLock::ResolveDeadlock(Registry& registry, Qt::HANDLE threadId, QL
 		registry.suspendedIn[ownerId].append(&lock);
 
 		info.isGranted = true;
-
-		lock.m_condition.wakeAll();
+		info.condition.wakeAll();
 
 		registry.handoverCount.ref();
 
