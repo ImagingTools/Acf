@@ -10,6 +10,7 @@
 /**
 	Composite components whose components need each other while two threads create them:
 	what the composite tells its lock (\c icomp::CCompositeLock), and what the references get.
+	Also the access to the components of a composite that is exported as a whole.
 */
 class CCompositeComponentTest: public QObject
 {
@@ -19,6 +20,7 @@ private Q_SLOTS:
 	void testHandover_ReferencesOfBothCompositesAreResolved();
 	void testHandover_ComponentBeingCreatedByTheSuspendedThreadIsRejected();
 	void testExclusive_CompositeBeingDeinitializedIsNotEntered();
+	void testExport_ComponentOfAnExportedCompositeIsFound();
 };
 
 

@@ -270,6 +270,23 @@ void CCompositeComponentTest::testExclusive_CompositeBeingDeinitializedIsNotEnte
 }
 
 
+void CCompositeComponentTest::testExport_ComponentOfAnExportedCompositeIsFound()
+{
+	CTestComposition composition;
+	composition.AddNode("X/C");
+	composition.ExportComposite("X", "Exported");
+	composition.CreateComposites();
+
+	const ITestNode* nodePtr = composition.GetExportedNode("Exported/C");
+	QVERIFY(nodePtr != nullptr);
+	QCOMPARE(nodePtr->GetNode().GetPath(), QByteArray("X/C"));
+
+	// The components of a composite are not exported under their own names
+	QTest::ignoreMessage(QtCriticalMsg, QRegularExpression("Subcomponent C not found"));
+	QVERIFY(composition.GetExportedNode("C") == nullptr);
+}
+
+
 I_ADD_TEST(CCompositeComponentTest);
 
 

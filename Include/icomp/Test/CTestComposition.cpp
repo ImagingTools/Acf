@@ -163,6 +163,12 @@ void CTestComposition::ExportInterface(const QByteArray& path)
 }
 
 
+void CTestComposition::ExportComposite(const QByteArray& compositeId, const QByteArray& exportId)
+{
+	m_rootRegistry.SetElementExported(exportId, compositeId);
+}
+
+
 void CTestComposition::CreateComposites()
 {
 	m_rootInfoPtr.reset(new icomp::CCompositeComponentStaticInfo(m_rootRegistry, m_environment, nullptr));
@@ -197,6 +203,12 @@ const CTestNodeComp* CTestComposition::GetNode(const QByteArray& path) const
 	SplitPath(path, compositeId, nodeId);
 
 	return dynamic_cast<const CTestNodeComp*>(GetComposite(compositeId).GetSubcomponent(nodeId).get());
+}
+
+
+const ITestNode* CTestComposition::GetExportedNode(const QByteArray& path) const
+{
+	return static_cast<const ITestNode*>(m_rootPtr->GetInterface(istd::CClassInfo::GetInfo<ITestNode>(), path));
 }
 
 
