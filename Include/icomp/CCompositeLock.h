@@ -42,7 +42,8 @@ namespace icomp
 	Only a thread that waits for a named subcomponent can be let in. A thread that waits without a subcomponent ID
 	is never let in, and nobody enters a lock while its owner or a suspended owner below it is in a \c CExclusiveScope
 	(changing the context of the composite, tearing it down). A thread that is already inside the lock above
-	a suspended owner is not stopped when it starts such a scope itself: the change cannot be deferred, so it is reported.
+	a suspended owner is not stopped when it starts such a scope itself, it is only reported. It should check
+	\c IsAboveSuspendedOwner() and leave the change to the suspended owner, if the change can be done later.
 
 	The suspended owner does not continue before every thread that entered the lock above it has left it, even if the lock
 	it waits for becomes free in the meantime or its \c TryLockFor() times out: the thread stays inside \c Lock() or
@@ -154,6 +155,18 @@ public:
 		the calling thread leaves the lock.
 	*/
 	bool IsCreatedBySuspendedOwner(const QByteArray& componentId) const;
+
+	/**
+		Checks whether the calling thread entered the lock above a suspended owner.
+		Only the owner of the lock may call it.
+	*/
+	bool IsAboveSuspendedOwner() const;
+
+	/**
+		Checks whether the next \c Unlock() releases the lock, so no thread is inside it any more, not even a suspended one.
+		Only the owner of the lock may call it.
+	*/
+	bool IsOutermostScope() const;
 
 	/**
 		Number of the hand-overs since the start of the process, in the locks constructed by the calling binary.

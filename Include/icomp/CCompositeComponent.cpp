@@ -8,6 +8,9 @@
 #include <QtCore/QCoreApplication>
 #endif //QT_NO_DEBUG
 
+// STL includes
+#include <utility>
+
 // ACF includes
 #include <istd/CClassInfo.h>
 #include <icomp/IComponentEnvironmentManager.h>
@@ -23,7 +26,8 @@ CCompositeComponent::CCompositeComponent(bool manualAutoInit)
 	m_parentPtr(nullptr),
 	m_isParentOwner(false),
 	m_manualAutoInit(manualAutoInit),
-	m_autoInitialized(false)
+	m_autoInitialized(false),
+	m_isBeingDestroyed(false)
 {
 }
 
@@ -34,6 +38,9 @@ CCompositeComponent::~CCompositeComponent()
 
 	// Nobody may enter the composite above this thread while it is torn down
 	CCompositeLock::CExclusiveScope exclusiveScope(m_lock);
+
+	// The context cannot be changed later any more
+	m_isBeingDestroyed = true;
 
 	if (m_isParentOwner && (m_parentPtr != nullptr)){
 		const_cast<ICompositeComponent*>(m_parentPtr)->OnSubcomponentDeleted(this);
@@ -49,7 +56,7 @@ bool CCompositeComponent::EnsureAutoInitComponentsCreated() const
 {
 	// Without a subcomponent ID: a thread that waits here is never let in above a suspended owner,
 	// which could still be creating the auto-instances
-	CCompositeLock::CLocker writeLock(m_lock);
+	CLocker writeLock(*this);
 
 	bool retVal = false;
 
@@ -99,7 +106,7 @@ bool CCompositeComponent::EnsureAutoInitComponentsCreated() const
 
 IComponentSharedPtr CCompositeComponent::GetSubcomponent(const QByteArray& componentId) const
 {
-	CCompositeLock::CLocker lock(m_lock, componentId);
+	CLocker lock(*this, componentId);
 
 	// This thread entered the composite above a suspended owner that is creating the component.
 	// The component is not finished (or not even constructed), and its creation can finish only after this thread leaves.
@@ -152,7 +159,7 @@ IComponentSharedPtr CCompositeComponent::GetSubcomponent(const QByteArray& compo
 
 IComponentContextSharedPtr CCompositeComponent::GetSubcomponentContext(const QByteArray& componentId) const
 {
-	CCompositeLock::CLocker lock(m_lock, componentId);
+	CLocker lock(*this, componentId);
 
 	if (m_contextPtr != nullptr){
 		ComponentInfo& componentInfo = m_componentMap[componentId];
@@ -178,7 +185,7 @@ IComponentContextSharedPtr CCompositeComponent::GetSubcomponentContext(const QBy
 
 IComponentUniquePtr CCompositeComponent::CreateSubcomponent(const QByteArray& componentId) const
 {
-	CCompositeLock::CLocker lock(m_lock, componentId);
+	CLocker lock(*this, componentId);
 
 	if (m_contextPtr != nullptr){
 		ComponentInfo& componentInfo = m_componentMap[componentId];
@@ -199,7 +206,7 @@ void CCompositeComponent::OnSubcomponentDeleted(const IComponent* subcomponentPt
 {
 	Q_ASSERT(subcomponentPtr != NULL);
 
-	CCompositeLock::CLocker lock(m_lock);
+	CLocker lock(*this);
 	CCompositeLock::CExclusiveScope exclusiveScope(m_lock);
 
 	for (		ComponentMap::iterator iter = m_componentMap.begin();
@@ -329,7 +336,18 @@ void CCompositeComponent::SetComponentContext(
 			const icomp::IComponent* parentPtr,
 			bool isParentOwner)
 {
-	CCompositeLock::CLocker lock(m_lock);
+	CLocker lock(*this);
+
+	if (m_lock.IsAboveSuspendedOwner() && !m_isBeingDestroyed){
+		// The suspended owner is in the middle of the creation of a subcomponent and continues after this thread has left.
+		// This thread cannot wait for it, so the owner changes the context when it has finished
+		DeferComponentContext(contextPtr, parentPtr, isParentOwner);
+
+		return;
+	}
+
+	// The last change is the valid one. The contexts kept by the deferred one are needed until the current one is released
+	const std::unique_ptr<DeferredContext> replacedContextPtr = std::move(m_deferredContextPtr);
 
 	// The context changes for the composite as a whole, the subcomponents can be deinitialized
 	CCompositeLock::CExclusiveScope exclusiveScope(m_lock);
@@ -483,6 +501,52 @@ bool CCompositeComponent::CreateSubcomponentInfo(
 }
 
 
+// private methods
+
+void CCompositeComponent::DeferComponentContext(
+			const IComponentContextSharedPtr& contextPtr,
+			const icomp::IComponent* parentPtr,
+			bool isParentOwner)
+{
+	std::unique_ptr<DeferredContext> deferredContextPtr(new DeferredContext);
+	deferredContextPtr->contextPtr = contextPtr;
+	deferredContextPtr->parentPtr = parentPtr;
+	deferredContextPtr->isParentOwner = isParentOwner;
+
+	// The current context refers to the contexts of the parents by raw pointers, and it is used until it is replaced.
+	// A parent that is deinitialized together with this composite releases its context earlier
+	for (		const icomp::IComponent* ancestorPtr = m_parentPtr;
+				ancestorPtr != nullptr;
+				ancestorPtr = ancestorPtr->GetParentComponent()){
+		deferredContextPtr->ancestorContextPtrs.append(ancestorPtr->GetComponentContext());
+	}
+
+	if (m_deferredContextPtr != nullptr){
+		// The parents could release their contexts since then
+		deferredContextPtr->ancestorContextPtrs += m_deferredContextPtr->ancestorContextPtrs;
+	}
+
+	m_deferredContextPtr = std::move(deferredContextPtr);
+
+	const CCompositeComponentContext* currentContextPtr = dynamic_cast<const CCompositeComponentContext*>(m_contextPtr.get());
+
+	qWarning(	"Components creation: the context of the composite '%s' is changed while a suspended thread is creating a subcomponent, "
+				"the change is applied after that thread has finished",
+				(currentContextPtr != nullptr) ? currentContextPtr->GetCompleteContextId().constData() : "");
+}
+
+
+void CCompositeComponent::ApplyDeferredComponentContext()
+{
+	const std::unique_ptr<DeferredContext> deferredContextPtr = std::move(m_deferredContextPtr);
+
+	CCompositeComponent::SetComponentContext(
+				deferredContextPtr->contextPtr,
+				deferredContextPtr->parentPtr,
+				deferredContextPtr->isParentOwner);
+}
+
+
 bool CCompositeComponent::InitializeSubcomponentInfo(
 			const QByteArray& componentId,
 			ComponentInfo& componentInfo,
@@ -595,6 +659,25 @@ bool CCompositeComponent::InitializeSubcomponentInfo(
 	}
 
 	return true;
+}
+
+
+// public methods of the embedded class CLocker
+
+CCompositeComponent::CLocker::CLocker(const CCompositeComponent& composite, const QByteArray& wantedId)
+	:m_composite(composite)
+{
+	m_composite.m_lock.Lock(wantedId);
+}
+
+
+CCompositeComponent::CLocker::~CLocker()
+{
+	if ((m_composite.m_deferredContextPtr != nullptr) && m_composite.m_lock.IsOutermostScope()){
+		const_cast<CCompositeComponent&>(m_composite).ApplyDeferredComponentContext();
+	}
+
+	m_composite.m_lock.Unlock();
 }
 
 

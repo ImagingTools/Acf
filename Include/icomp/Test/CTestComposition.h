@@ -134,6 +134,11 @@ public:
 	*/
 	void CreateComposites();
 
+	/**
+		Takes the contexts of all composites away, like the owner of the composition at the end.
+	*/
+	void Deinitialize();
+
 	icomp::CCompositeComponent& GetComposite(const QByteArray& compositeId) const;
 
 	/**

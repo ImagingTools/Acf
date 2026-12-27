@@ -2,6 +2,9 @@
 #pragma once
 
 
+// STL includes
+#include <memory>
+
 // Qt includes
 #include <QtCore/QByteArray>
 #include <QtCore/QMap>
@@ -86,7 +89,45 @@ private:
 				bool isOwned) const;
 
 
+	/**
+		Stores the context change until the suspended owners of the lock have left the composite.
+	*/
+	void DeferComponentContext(
+				const IComponentContextSharedPtr& contextPtr,
+				const icomp::IComponent* parentPtr,
+				bool isParentOwner);
+	void ApplyDeferredComponentContext();
+
 private:
+	/**
+		Takes the lock of the composite for the scope.
+		The outermost scope of the last owner applies the context change that was deferred in the meantime.
+	*/
+	class CLocker
+	{
+	public:
+		explicit CLocker(const CCompositeComponent& composite, const QByteArray& wantedId = QByteArray());
+		~CLocker();
+
+		CLocker(const CLocker&) = delete;
+		CLocker& operator=(const CLocker&) = delete;
+
+	private:
+		const CCompositeComponent& m_composite;
+	};
+
+	/**
+		Parameters of \c SetComponentContext() called by a thread that entered the lock above a suspended owner.
+	*/
+	struct DeferredContext
+	{
+		IComponentContextSharedPtr contextPtr;
+		const icomp::IComponent* parentPtr = nullptr;
+		bool isParentOwner = false;
+
+		QList<IComponentContextSharedPtr> ancestorContextPtrs;
+	};
+
 	enum ComponentState
 	{
 		CS_NONE,
@@ -137,6 +178,13 @@ private:
 
 	mutable bool m_autoInitialized;
 	mutable IRegistry::Ids m_autoInitComponentIds;
+
+	/**
+		Null, if no context change is deferred. Only the owner of the lock uses it.
+	*/
+	std::unique_ptr<DeferredContext> m_deferredContextPtr;
+
+	bool m_isBeingDestroyed;
 
 	/**
 		Serializes the creation of the subcomponents, see \c CCompositeLock.
