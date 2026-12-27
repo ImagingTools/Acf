@@ -32,6 +32,8 @@ namespace ifile
 	The backup or restoring of data is done according to the component configuration, that is given by the component's attributes.
 	Enable \c RestoreOnBegin attribute if you want to restore the object from the file during component initialization.
 	Enable \c StoreOnEnd attribute if you want to save the object to the file during component de-initialization.
+	The file is then written only if it doesn't contain the object already: an object that was not changed since it was loaded or stored
+	is not saved again, so a change of the file made by someone else in the meantime is kept.
 	Enable \c StoreOnChange attribute if you want to save the object to the file each time if the object data was changed.
 	Also you can specify some time interval for permanently data storing.
 	If this parameter is set, then the object will be stored to the file in the given time interval, but only if the object data was changed.
@@ -81,7 +83,7 @@ public:
 		I_ASSIGN_TO(m_filePathModelCompPtr, m_filePathCompPtr, false);
 		I_ASSIGN(m_restoreOnBeginAttrPtr, "RestoreOnBegin", "Flag indicating that object should be restored on begin", true, true);
 		I_ASSIGN(m_storeOnBeginAttrPtr, "StoreOnBegin", "Flag indicating that object should be stored on begin if the storage file doesn't exist", true, false);
-		I_ASSIGN(m_storeOnEndAttrPtr, "StoreOnEnd", "Flag indicating that object should be stored on end", true, true);
+		I_ASSIGN(m_storeOnEndAttrPtr, "StoreOnEnd", "Flag indicating that object should be stored on end, if it was changed since it was loaded or stored", true, true);
 		I_ASSIGN(m_storeOnChangeAttrPtr, "StoreOnChange", "Flag indicating that object should be stored on each data change", true, false);
 		I_ASSIGN(m_storeIntervalAttrPtr, "StoreInterval", "Time interval in seconds for automatic object storing", false, 10);
 		I_ASSIGN(m_reloadOnFileChangeAttrPtr, "AutoReload", "Update data model if the file was changed", true, false);
@@ -136,6 +138,28 @@ private Q_SLOTS:
 	void OnDirectoryContentsChanged(const QString& path);
 
 private:
+	/**
+		Check if the object has to be stored, when the application is shut down or the component is destroyed.
+	*/
+	bool IsStoreOnEndNeeded();
+
+	/**
+		Check if the file exists and the object is still in the state, in which it was loaded from this file or stored to it.
+		The states are compared, not the change notifications counted: a change may be not notified or its store may have failed.
+		\return	\c false also if it is not known, e.g. if the object is not serializable.
+	*/
+	bool IsObjectStored();
+
+	/**
+		Remember the state of the object that was loaded from the file or stored to it. \c m_loadSaveMutex must be locked.
+	*/
+	void SetStoredObjectState(const QString& filePath, const QByteArray& objectDigest);
+
+	/**
+		Get digest of the serialized object. It is empty, if \c StoreOnEnd is disabled or the object cannot be serialized.
+	*/
+	QByteArray CalculateObjectDigest(const istd::IChangeable& object) const;
+
 	/**
 		Ensure that the persistence timer was connected to the timeout slot.
 	*/
@@ -244,6 +268,13 @@ private:
 		Object state is synchronized with the file state.
 	*/
 	bool m_isLoadedFromFile;
+
+	/**
+		File, from which the object was loaded or to which it was stored at last, and the digest of the object at this time.
+		Protected by \c m_loadSaveMutex.
+	*/
+	QString m_storedFilePath;
+	QByteArray m_storedObjectDigest;
 
 	QTimer m_storingTimer;
 

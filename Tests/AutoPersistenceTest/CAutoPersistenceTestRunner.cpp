@@ -6,11 +6,170 @@
 #include <QtCore/QThread>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDir>
+#include <QtCore/QLockFile>
 #include <QtCore/QTemporaryDir>
 
 // ACF includes
 #include <istd/CChangeNotifier.h>
+#include <ibase/IRuntimeStatusProvider.h>
+#include <icomp/CComponentBase.h>
+#include <icomp/TModelCompWrap.h>
+#include <icomp/TSimComponentWrap.h>
+#include <iprm/CSelectionParam.h>
+#include <iprm/CSelectionParamComp.h>
 #include <iprm/ISelectionParam.h>
+#include <ifile/CAutoPersistenceComp.h>
+#include <ifile/CCompactXmlFileReadArchive.h>
+#include <ifile/CCompactXmlFileWriteArchive.h>
+#include <ifile/CFileNameParamComp.h>
+#include <ifile/TXmlFileSerializerComp.h>
+
+
+namespace
+{
+
+
+/**
+	Runtime status of an application, as ibase::CConsoleApplicationComp provides it.
+*/
+class CRuntimeStatusCompBase: public icomp::CComponentBase, virtual public ibase::IRuntimeStatusProvider
+{
+public:
+	typedef icomp::CComponentBase BaseClass;
+
+	I_BEGIN_COMPONENT(CRuntimeStatusCompBase);
+		I_REGISTER_INTERFACE(ibase::IRuntimeStatusProvider);
+	I_END_COMPONENT;
+
+	void SetRuntimeStatus(RuntimeStatus status)
+	{
+		istd::CChangeNotifier notifier(this);
+		Q_UNUSED(notifier);
+
+		m_status = status;
+	}
+
+	// reimplemented (ibase::IRuntimeStatusProvider)
+	virtual RuntimeStatus GetRuntimeStatus() const override
+	{
+		return m_status;
+	}
+
+private:
+	RuntimeStatus m_status = RS_NONE;
+};
+
+typedef icomp::TModelCompWrap<CRuntimeStatusCompBase> CRuntimeStatusComp;
+typedef icomp::TModelCompWrap<ifile::CFileNameParamComp> CFileNameParamModelComp;
+typedef ifile::TXmlFileSerializerComp<ifile::CCompactXmlFileReadArchive, ifile::CCompactXmlFileWriteArchive> XmlFileSerializerComp;
+
+
+/**
+	Selection that can be copied for the store in the interval. A simulated component cannot be cloned: it has no composition to create the clone.
+*/
+class CSelectionParamModelComp: public icomp::TModelCompWrap<iprm::CSelectionParamComp>
+{
+public:
+	// reimplemented (istd::IChangeable)
+	virtual istd::IChangeableUniquePtr CloneMe(CompatibilityMode mode = CM_WITHOUT_REFS) const override
+	{
+		istd::IChangeableUniquePtr clonePtr(new iprm::CSelectionParam);
+		if (!clonePtr->CopyFrom(*this, mode)){
+			clonePtr.Reset();
+		}
+
+		return clonePtr;
+	}
+};
+
+
+/**
+	Selection with its persistence. It is the session of an application: the file is loaded at its beginning and the object is stored at its end.
+*/
+class CPersistenceSession
+{
+public:
+	/**
+		\param storeInterval	Interval of storing the changed object in seconds. The default one is longer than a test.
+	*/
+	CPersistenceSession(const QString& filePath, bool hasRuntimeStatus, double storeInterval = 60)
+	{
+		m_filePathPtr->InitComponent();
+		m_filePathPtr->SetPath(filePath);
+
+		m_serializerPtr->InsertMultiAttr("FileExtensions", QString("xml"));
+		m_serializerPtr->InitComponent();
+
+		m_selectionPtr->InitComponent();
+
+		m_runtimeStatusPtr->InitComponent();
+		m_runtimeStatusPtr->SetRuntimeStatus(ibase::IRuntimeStatusProvider::RS_RUNNING);
+
+		m_persistencePtr->SetRef("Object", m_selectionPtr);
+		m_persistencePtr->SetRef("FileLoader", m_serializerPtr);
+		m_persistencePtr->SetRef("FilePath", m_filePathPtr);
+		m_persistencePtr->SetBoolAttr("RestoreOnBegin", true);
+		m_persistencePtr->SetBoolAttr("StoreOnBegin", false);
+		m_persistencePtr->SetBoolAttr("StoreOnEnd", true);
+		m_persistencePtr->SetDoubleAttr("StoreInterval", storeInterval);
+		if (hasRuntimeStatus){
+			m_persistencePtr->SetRef("RuntimeStatus", m_runtimeStatusPtr);
+		}
+		m_persistencePtr->InitComponent();
+	}
+
+	~CPersistenceSession()
+	{
+		m_runtimeStatusPtr->SetRuntimeStatus(ibase::IRuntimeStatusProvider::RS_SHUTDOWN);
+	}
+
+	iprm::ISelectionParam& GetSelection()
+	{
+		return *m_selectionPtr;
+	}
+
+	void SetFilePath(const QString& filePath)
+	{
+		m_filePathPtr->SetPath(filePath);
+	}
+
+private:
+	// The persistence is destroyed at first, the objects it uses are still alive then:
+	icomp::TSimSharedComponentPtr<CFileNameParamModelComp> m_filePathPtr;
+	icomp::TSimSharedComponentPtr<XmlFileSerializerComp> m_serializerPtr;
+	icomp::TSimSharedComponentPtr<CSelectionParamModelComp> m_selectionPtr;
+	icomp::TSimSharedComponentPtr<CRuntimeStatusComp> m_runtimeStatusPtr;
+	icomp::TSimSharedComponentPtr<ifile::CAutoPersistenceComp> m_persistencePtr;
+};
+
+
+/**
+	The session of an application that only changes the selection.
+*/
+void StoreSelection(const QString& filePath, int selectedIndex)
+{
+	CPersistenceSession session(filePath, true);
+
+	session.GetSelection().SetSelectedOptionIndex(selectedIndex);
+}
+
+
+/**
+	Get the selection as another application would load it.
+*/
+int LoadSelection(const QString& filePath)
+{
+	if (!QFile::exists(filePath)){
+		return -2;
+	}
+
+	CPersistenceSession session(filePath, true);
+
+	return session.GetSelection().GetSelectedOptionIndex();
+}
+
+
+} // namespace
 
 
 // private slots
@@ -454,6 +613,168 @@ void CAutoPersistenceTestRunner::LockingTest()
 	QVERIFY(QFile::exists(filePath));
 	
 	CleanupTestFile(filePath);
+}
+
+
+void CAutoPersistenceTestRunner::AddStoreOnEndRows()
+{
+	QTest::addColumn<bool>("hasRuntimeStatus");
+
+	QTest::newRow("shutdown status") << true;
+	QTest::newRow("component destroyed") << false;
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndUnchangedObjectTest_data()
+{
+	AddStoreOnEndRows();
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndUnchangedObjectTest()
+{
+	QFETCH(bool, hasRuntimeStatus);
+
+	// The component stores via a file in the system temp folder, so the target files must be placed elsewhere:
+	QTemporaryDir tempDir;
+	QVERIFY(tempDir.isValid());
+
+	QString filePath = tempDir.path() + "/StoreOnEndUnchangedObject_test.xml";
+	StoreSelection(filePath, 1);
+	QCOMPARE(LoadSelection(filePath), 1);
+
+	// Loaded and not changed, while another application changes the file:
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus);
+		QCOMPARE(session.GetSelection().GetSelectedOptionIndex(), 1);
+
+		StoreSelection(filePath, 2);
+	}
+
+	QCOMPARE(LoadSelection(filePath), 2);
+
+	// Stored by the component itself and not changed since then:
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus, 0.05);
+		QVERIFY(session.GetSelection().SetSelectedOptionIndex(3));
+		QTRY_COMPARE_WITH_TIMEOUT(LoadSelection(filePath), 3, 5000);
+
+		StoreSelection(filePath, 4);
+	}
+
+	QCOMPARE(LoadSelection(filePath), 4);
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndChangedObjectTest_data()
+{
+	AddStoreOnEndRows();
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndChangedObjectTest()
+{
+	QFETCH(bool, hasRuntimeStatus);
+
+	QTemporaryDir tempDir;
+	QVERIFY(tempDir.isValid());
+
+	QString filePath = tempDir.path() + "/StoreOnEndChangedObject_test.xml";
+	StoreSelection(filePath, 1);
+
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus);
+		QVERIFY(session.GetSelection().SetSelectedOptionIndex(2));
+		QCOMPARE(LoadSelection(filePath), 1);
+	}
+
+	QCOMPARE(LoadSelection(filePath), 2);
+
+	// A change that is ignored by the store in the interval must not be lost:
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus, 0.05);
+		QVERIFY(SetSelectionWithoutStore(session.GetSelection(), 3));
+		QTest::qWait(300);
+		QCOMPARE(LoadSelection(filePath), 2);
+	}
+
+	QCOMPARE(LoadSelection(filePath), 3);
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndMissingFileTest_data()
+{
+	AddStoreOnEndRows();
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndMissingFileTest()
+{
+	QFETCH(bool, hasRuntimeStatus);
+
+	QTemporaryDir tempDir;
+	QVERIFY(tempDir.isValid());
+
+	QString filePath = tempDir.path() + "/StoreOnEndMissingFile_test.xml";
+	QString otherFilePath = tempDir.path() + "/StoreOnEndMissingFileOther_test.xml";
+
+	// Never stored:
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus);
+	}
+
+	QVERIFY(QFile::exists(filePath));
+
+	// Removed after it was loaded:
+	StoreSelection(filePath, 1);
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus);
+		QVERIFY(QFile::remove(filePath));
+	}
+
+	QCOMPARE(LoadSelection(filePath), 1);
+
+	// Loaded from another file:
+	StoreSelection(otherFilePath, 2);
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus);
+		session.SetFilePath(otherFilePath);
+		QCOMPARE(session.GetSelection().GetSelectedOptionIndex(), 1);
+	}
+
+	QCOMPARE(LoadSelection(otherFilePath), 1);
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndAfterFailedStoreTest_data()
+{
+	AddStoreOnEndRows();
+}
+
+
+void CAutoPersistenceTestRunner::StoreOnEndAfterFailedStoreTest()
+{
+	QFETCH(bool, hasRuntimeStatus);
+
+	QTemporaryDir tempDir;
+	QVERIFY(tempDir.isValid());
+
+	QString filePath = tempDir.path() + "/StoreOnEndAfterFailedStore_test.xml";
+	StoreSelection(filePath, 1);
+
+	{
+		CPersistenceSession session(filePath, hasRuntimeStatus, 0.05);
+
+		// The file is locked by another application, when the changed object is to be stored in the interval:
+		QLockFile lockFile(filePath + ".lock");
+		QVERIFY(lockFile.tryLock());
+		QVERIFY(session.GetSelection().SetSelectedOptionIndex(2));
+		QTest::qWait(300);
+		QCOMPARE(LoadSelection(filePath), 1);
+		lockFile.unlock();
+	}
+
+	QCOMPARE(LoadSelection(filePath), 2);
 }
 
 

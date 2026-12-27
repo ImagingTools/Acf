@@ -17,6 +17,7 @@
 
 // ACF includes
 #include <istd/CSystem.h>
+#include <iser/ISerializable.h>
 #include <ifile/IFileNameParam.h>
 
 
@@ -82,6 +83,9 @@ bool CAutoPersistenceComp::LoadObject(const QString& filePath)
 				}
 
 				int operationState = m_fileLoaderCompPtr->LoadFromFile(*m_objectCompPtr, filePath);
+				if (operationState == ifile::IFilePersistence::OS_OK){
+					SetStoredObjectState(filePath, CalculateObjectDigest(*m_objectCompPtr));
+				}
 
 				m_loadSaveMutex.unlock();
 
@@ -135,6 +139,8 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 					tempFilePath = QDir::tempPath() + "/" + QFileInfo(filePath).fileName();
 				}
 
+				QByteArray objectDigest = CalculateObjectDigest(object);
+
 				int operationState = m_fileLoaderCompPtr->SaveToFile(object, tempFilePath);
 				if (operationState == ifile::IFilePersistence::OS_OK){
 					retVal = true;
@@ -155,6 +161,8 @@ bool CAutoPersistenceComp::StoreObject(const istd::IChangeable& object)
 							m_isLoadedFromFile = true;
 
 							isFileReplaced = true;
+
+							SetStoredObjectState(filePath, objectDigest);
 						}
 						else{
 							SendErrorMessage(0, tr("File could not be moved to the target location '%1'").arg(targetFolder));
@@ -275,8 +283,7 @@ void CAutoPersistenceComp::OnComponentDestroyed()
 
 		m_storingFuture.waitForFinished();
 
-		bool storeOnEnd = *m_storeOnEndAttrPtr || (!m_isLoadedFromFile && *m_storeOnChangeAttrPtr);
-		if (storeOnEnd && m_objectCompPtr.IsValid()){
+		if (IsStoreOnEndNeeded() && m_objectCompPtr.IsValid()){
 			StoreObject(*m_objectCompPtr.GetPtr());
 		}
 	}
@@ -352,8 +359,7 @@ void CAutoPersistenceComp::OnModelChanged(int modelId, const istd::IChangeable::
 
 				m_storingFuture.waitForFinished();
 
-				bool storeOnEnd = *m_storeOnEndAttrPtr || (!m_isLoadedFromFile && *m_storeOnChangeAttrPtr);
-				if (storeOnEnd && m_objectCompPtr.IsValid()){
+				if (IsStoreOnEndNeeded() && m_objectCompPtr.IsValid()){
 					StoreObject(*m_objectCompPtr.GetPtr());
 				}
 			}
@@ -429,6 +435,75 @@ void CAutoPersistenceComp::OnDirectoryContentsChanged(const QString& /*path*/)
 
 
 // private methods
+
+bool CAutoPersistenceComp::IsStoreOnEndNeeded()
+{
+	if (*m_storeOnEndAttrPtr){
+		return !IsObjectStored();
+	}
+
+	return !m_isLoadedFromFile && *m_storeOnChangeAttrPtr;
+}
+
+
+bool CAutoPersistenceComp::IsObjectStored()
+{
+	if (!m_objectCompPtr.IsValid() || !m_filePathCompPtr.IsValid()){
+		return false;
+	}
+
+	QString filePath = m_filePathCompPtr->GetPath();
+	if (filePath.isEmpty() || !QFile::exists(filePath)){
+		return false;
+	}
+
+	// If the object is just being loaded or stored, its state is not known:
+	if (!m_loadSaveMutex.tryLock()){
+		return false;
+	}
+
+	QString storedFilePath = m_storedFilePath;
+	QByteArray storedObjectDigest = m_storedObjectDigest;
+
+	m_loadSaveMutex.unlock();
+
+	if (storedObjectDigest.isEmpty() || (storedFilePath != QFileInfo(filePath).absoluteFilePath())){
+		return false;
+	}
+
+	return CalculateObjectDigest(*m_objectCompPtr) == storedObjectDigest;
+}
+
+
+void CAutoPersistenceComp::SetStoredObjectState(const QString& filePath, const QByteArray& objectDigest)
+{
+	m_storedFilePath = filePath.isEmpty() ? QString() : QFileInfo(filePath).absoluteFilePath();
+	m_storedObjectDigest = objectDigest;
+}
+
+
+QByteArray CAutoPersistenceComp::CalculateObjectDigest(const istd::IChangeable& object) const
+{
+	// The digest is used only to decide about the store on end:
+	if (!*m_storeOnEndAttrPtr){
+		return QByteArray();
+	}
+
+	const iser::ISerializable* serializablePtr = dynamic_cast<const iser::ISerializable*>(&object);
+	if (serializablePtr == NULL){
+		return QByteArray();
+	}
+
+	iser::CMemoryWriteArchive archive;
+	if (!const_cast<iser::ISerializable*>(serializablePtr)->Serialize(archive)){
+		return QByteArray();
+	}
+
+	QByteArray objectState = QByteArray::fromRawData(static_cast<const char*>(archive.GetBuffer()), archive.GetBufferSize());
+
+	return QCryptographicHash::hash(objectState, QCryptographicHash::Sha256);
+}
+
 
 bool CAutoPersistenceComp::TryStartIntervalStore()
 {

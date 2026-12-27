@@ -48,6 +48,15 @@ The test uses a single comprehensive Partitura configuration file (`AutoPersiste
 - **Purpose**: Tests lock file mechanism
 - **Validates**: Proper file locking behavior during read/write operations
 
+### Store on end (`StoreOnEnd...Test`)
+
+These tests create the component without the Partitura file, once with and once without **RuntimeStatus**: the object is stored by the shutdown status of the application or, without it, when the component is destroyed.
+
+- `StoreOnEndUnchangedObjectTest`: an object that was not changed since it was loaded or stored is not stored again, so a change of the file made by another application is kept
+- `StoreOnEndChangedObjectTest`: a changed object is stored, also if the change is ignored by the other stores (`CF_NO_UNDO`)
+- `StoreOnEndMissingFileTest`: the object is stored if there is no file, if it was removed or if the file path was changed
+- `StoreOnEndAfterFailedStoreTest`: a change is stored if its store in the interval has failed
+
 ## Test Object
 
 All tests use a `SelectionParam` component as the persistent object. Each test configuration has its own SelectionParam and FileNameParam instances. This provides a simple integer value that can be:
