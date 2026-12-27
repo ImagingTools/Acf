@@ -124,6 +124,12 @@ public:
 	void ExportInterface(const QByteArray& path);
 
 	/**
+		Lets the root export a composite as a whole. Its components are then reached through the root by the path
+		"exportId/node".
+	*/
+	void ExportComposite(const QByteArray& compositeId, const QByteArray& exportId);
+
+	/**
 		Creates the composites, but none of their components. Nothing can be added after that.
 	*/
 	void CreateComposites();
@@ -134,6 +140,11 @@ public:
 		Gets the component and creates it if needed. It is null, if the composite did not give it out.
 	*/
 	const CTestNodeComp* GetNode(const QByteArray& path) const;
+
+	/**
+		Gets the interface that the root gives out for an exported path. It is null, if the path is not resolved.
+	*/
+	const ITestNode* GetExportedNode(const QByteArray& path) const;
 
 private:
 	void SetReferenceAttribute(const QByteArray& path, const QByteArray& attributeId, const Paths& targetPaths, bool isMultiple);

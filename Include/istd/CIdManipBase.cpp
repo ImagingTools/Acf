@@ -28,12 +28,15 @@ bool CIdManipBase::SplitId(const QByteArray& complexId, QByteArray& baseId, QByt
 
 QByteArray CIdManipBase::JoinId(const QByteArray& baseId, const QByteArray& subId)
 {
-	if (!subId.isEmpty()){
-		return baseId + "/" + subId;
-	}
-	else{
+	if (subId.isEmpty()){
 		return baseId;
 	}
+
+	if (baseId.isEmpty()){
+		return subId;
+	}
+
+	return baseId + "/" + subId;
 }
 
 
