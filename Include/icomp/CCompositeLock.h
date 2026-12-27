@@ -7,6 +7,7 @@
 
 // Qt includes
 #include <QtCore/QByteArray>
+#include <QtCore/QHash>
 #include <QtCore/QList>
 #include <QtCore/QSet>
 #include <QtCore/QWaitCondition>
@@ -33,6 +34,9 @@ namespace icomp
 	The thread is never let in to get a component that is being created by the owner or a suspended owner: it waits as
 	before, and the circle is reported. A thread that is already inside the lock above a suspended owner cannot wait for
 	such a component, it can check it with \c IsCreatedBySuspendedOwner().
+
+	Often more than one thread of the circle can be let in. If the lock knows the references of the subcomponents
+	(\c SetReferences()), it prefers a thread whose component does not reference one that a suspended owner is creating.
 
 	Not every circle is resolved, and a reported circle is not always a circular dependency of the components.
 	A suspended owner is not let in anywhere until the threads above it have left. If one of them needs a component that
@@ -65,6 +69,11 @@ namespace icomp
 class CCompositeLock
 {
 public:
+	/**
+		For each subcomponent the IDs of the subcomponents of the same composite that it references.
+	*/
+	typedef QHash<QByteArray, QSet<QByteArray>> References;
+
 	/**
 		Takes the lock for the scope.
 	*/
@@ -156,6 +165,19 @@ public:
 	bool IsCreatedBySuspendedOwner(const QByteArray& componentId) const;
 
 	/**
+		Checks whether the calling thread is inside any lock above a suspended owner.
+		Until it has left that lock, it does not get the subcomponents that the suspended owner is creating.
+		Only the locks constructed by the same binary as this lock are checked.
+	*/
+	bool IsThreadAboveSuspendedOwner() const;
+
+	/**
+		Tells the lock which subcomponents reference each other. Only the owner of the lock may call it.
+		The references are only used to choose the thread to let in, so they do not have to be complete.
+	*/
+	void SetReferences(const References& references);
+
+	/**
 		Number of the hand-overs since the start of the process, in the locks constructed by the calling binary.
 	*/
 	static int GetHandoverCount();
@@ -220,10 +242,23 @@ private:
 	bool IsCreating(const QByteArray& componentId) const;
 
 	/**
+		Checks whether the given subcomponent references, directly or through other subcomponents, one that the current
+		or a suspended owner is creating. A thread that is let in to create it would probably not get that one.
+		The registry mutex is locked by the caller and the owners do not run.
+	*/
+	bool IsReferencingCreated(const QByteArray& componentId) const;
+
+	/**
 		Checks whether the current or a suspended owner is in a \c CExclusiveScope.
 		The registry mutex is locked by the caller and the owners do not run.
 	*/
 	bool IsExclusive() const;
+
+	/**
+		Checks whether the waiting thread can be let in to the lock it waits for, although the lock has an owner.
+		The registry mutex is locked by the caller and the thread is in a circle, so the owners do not run.
+	*/
+	static bool CanBeLetIn(const Registry& registry, Qt::HANDLE threadId, const WaitInfo& info);
 
 	/**
 		Looks for a circle of the waiting threads that contains the given thread, and lets one of them in.
@@ -285,6 +320,11 @@ private:
 		True, if the current owner entered the lock above a suspended owner.
 	*/
 	bool m_isHandover = false;
+
+	/**
+		See \c SetReferences(). It belongs to the lock, not to the owner, but the rules for the access are the same.
+	*/
+	References m_references;
 
 	/**
 		Suspended owners, the last one is the one directly below the current owner. Guarded by the registry mutex.

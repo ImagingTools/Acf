@@ -50,6 +50,7 @@ public:
 	virtual IComponentContextSharedPtr GetSubcomponentContext(const QByteArray& componentId) const override;
 	virtual IComponentUniquePtr CreateSubcomponent(const QByteArray& componentId) const override;
 	virtual void OnSubcomponentDeleted(const IComponent* subcomponentPtr) override;
+	virtual bool IsAccessRestricted() const override;
 
 	// reimplemented (icomp::IComponent)
 	virtual const icomp::IComponent* GetParentComponent(bool ownerOnly = false) const override;

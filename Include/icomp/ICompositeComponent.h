@@ -40,7 +40,25 @@ public:
 		\param	subcomponentPtr	pointer to component beeing removed. It cannot be NULL.
 	*/
 	virtual void OnSubcomponentDeleted(const IComponent* subcomponentPtr) = 0;
+
+	/**
+		Check if the calling thread can miss a subcomponent that another thread is still creating.
+		That thread waits for the calling one (see \c CCompositeLock), so \c GetSubcomponent() cannot wait for it and returns
+		no component. The subcomponent can be available later: that it is missing now must not be stored as the final result.
+		It is meant to be called after a subcomponent or its interface could not be got.
+	*/
+	virtual bool IsAccessRestricted() const;
 };
+
+
+// public methods
+
+// reimplemented (icomp::ICompositeComponent)
+
+inline bool ICompositeComponent::IsAccessRestricted() const
+{
+	return false;
+}
 
 
 } // namespace icomp
