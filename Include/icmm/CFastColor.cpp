@@ -137,22 +137,14 @@ bool CFastColor::Serialize(iser::IArchive& archive)
 
 uint qHash(const CFastColor& color, uint seed)
 {
-	quint64 retVal = seed;
-
-	union{
-		double value;
-		quint64 raw;
-	} element;
-	element.raw = 0;
-
-	int elementsCount = color.GetElementsCount();
-	for (int i = 0; i < elementsCount; ++i){
-		element.value = color[i];
-
-		retVal = (retVal >> 1) ^ (element.raw + 1);
+	const int elementsCount = color.GetElementsCount();
+	if (elementsCount <= 0){
+		return seed;
 	}
 
-	return uint(retVal);
+	const double* elementsPtr = &color[0];
+
+	return uint(qHashRange(elementsPtr, elementsPtr + elementsCount, seed));
 }
 
 
